@@ -59,7 +59,7 @@ UTURA_KEY: Key | KeyCode = Key.f11
 
 # Strike
 strike: bool = False
-STRIKE_KEY: Key | KeyCode = Key.f5
+STRIKE_KEY: Key | KeyCode = Key.f6
 
 # Destroy
 DESTROY: bool = False
