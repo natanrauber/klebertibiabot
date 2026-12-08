@@ -86,79 +86,92 @@ class GUIManager:
             *SERVER_OPTIONS,
             command=self.selectServer,
         )
-        self.checkbox_walk = ttk.Checkbutton(
+        self.selected_monitor = tk.StringVar(self.checkbox_frame1)
+        self.selected_monitor.set(f"Monitor {Config.getMonitor()}")
+        self.dropdown_monitor = ttk.OptionMenu(
             self.checkbox_frame1,
+            self.selected_monitor,
+            f"Monitor {Config.getMonitor()}",
+            *Config.getMonitorList(),
+            command=self.selectMonitor,
+        )
+        self.checkbox_separator2 = ttk.Frame(
+            self.frame, height=10, width=10, style="Custom.TFrame"
+        )
+        self.checkbox_frame2 = ttk.Frame(self.frame, style="Custom.TFrame")
+        self.checkbox_walk = ttk.Checkbutton(
+            self.checkbox_frame2,
             text="Walk",
             variable=self.option_vars[1],
             style="Custom.TCheckbutton",
             command=self.toggleWalk,
         )
         self.checkbox_loot = ttk.Checkbutton(
-            self.checkbox_frame1,
+            self.checkbox_frame2,
             text="Loot",
             variable=self.option_vars[2],
             style="Custom.TCheckbutton",
             command=self.toggleLoot,
         )
         self.checkbox_drop = ttk.Checkbutton(
-            self.checkbox_frame1,
+            self.checkbox_frame2,
             text="Drop",
             variable=self.option_vars[3],
             style="Custom.TCheckbutton",
             command=self.toggleDrop,
         )
-        self.checkbox_separator2 = ttk.Frame(
+        self.checkbox_separator3 = ttk.Frame(
             self.frame, height=10, width=10, style="Custom.TFrame"
         )
-        self.checkbox_frame2 = ttk.Frame(self.frame, style="Custom.TFrame")
+        self.checkbox_frame3 = ttk.Frame(self.frame, style="Custom.TFrame")
         self.checkbox_heal = ttk.Checkbutton(
-            self.checkbox_frame2,
+            self.checkbox_frame3,
             text=f"Heal [{HEAL_KEY.name.upper()}]",  # type: ignore
             variable=self.option_vars[4],
             style="Custom.TCheckbutton",
             command=self.toggleHeal,
         )
         self.checkbox_attack = ttk.Checkbutton(
-            self.checkbox_frame2,
+            self.checkbox_frame3,
             text="Attack",
             variable=self.option_vars[5],
             style="Custom.TCheckbutton",
             command=self.toggleAttack,
         )
         self.checkbox_strike = ttk.Checkbutton(
-            self.checkbox_frame2,
+            self.checkbox_frame3,
             text=f"Strike [{STRIKE_KEY.name.upper()}]",  # type: ignore
             variable=self.option_vars[6],
             style="Custom.TCheckbutton",
             command=self.toggleStrike,
         )
-        self.checkbox_separator3 = ttk.Frame(
+        self.checkbox_separator4 = ttk.Frame(
             self.frame, height=10, width=10, style="Custom.TFrame"
         )
-        self.checkbox_frame3 = ttk.Frame(self.frame, style="Custom.TFrame")
+        self.checkbox_frame4 = ttk.Frame(self.frame, style="Custom.TFrame")
         self.checkbox_eat = ttk.Checkbutton(
-            self.checkbox_frame3,
+            self.checkbox_frame4,
             text=f"Eat [{FOOD_KEY.name.upper()}]",  # type: ignore
             variable=self.option_vars[7],
             style="Custom.TCheckbutton",
             command=self.toggleEat,
         )
         self.checkbox_ring = ttk.Checkbutton(
-            self.checkbox_frame3,
+            self.checkbox_frame4,
             text=f"Ring [{RING_KEY.name.upper()}]",  # type: ignore
             variable=self.option_vars[8],
             style="Custom.TCheckbutton",
             command=self.toggleRing,
         )
         self.checkbox_utura = ttk.Checkbutton(
-            self.checkbox_frame3,
+            self.checkbox_frame4,
             text=f"Utura [{UTURA_KEY.name.upper()}]",  # type: ignore
             variable=self.option_vars[9],
             style="Custom.TCheckbutton",
             command=self.toggleUtura,
         )
         self.checkbox_haste = ttk.Checkbutton(
-            self.checkbox_frame3,
+            self.checkbox_frame4,
             text=f"Haste [{HASTE_KEY.name.upper()}]",  # type: ignore
             variable=self.option_vars[10],
             style="Custom.TCheckbutton",
@@ -272,6 +285,18 @@ class GUIManager:
         setup()
         self.reload()
         Console.log(f"Server: {Config.getServer()}")
+
+    def selectMonitor(self, value: StringVar | str):
+        if isinstance(value, StringVar):
+            label = value.get()
+        else:
+            label = value
+        new_monitor = int(label.rsplit(" ", 1)[1])
+        if new_monitor == Config.getMonitor():
+            return
+        Config.setMonitor(new_monitor)
+        self.reload()
+        Console.log(f"Monitor: {Config.getMonitor()}")
 
     def resetModuleCheckboxes(self):
         for var in self.option_vars:
@@ -477,7 +502,7 @@ class GUIManager:
         )
 
         self.rootWindow.title(uid)
-        self.rootWindow.geometry("382x352")
+        self.rootWindow.geometry("382x388")
         self.rootWindow.configure(bg="#f9f9f9")
         self.rootWindow.resizable(False, False)
         self.frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
@@ -494,16 +519,19 @@ class GUIManager:
         self.checkbox_separator1.pack()
         self.checkbox_frame1.pack(fill=tk.BOTH, expand=True)
         self.dropdown_server.pack(side=tk.LEFT, padx=(0, 10))
+        self.dropdown_monitor.pack(side=tk.LEFT, padx=(0, 0))
+        self.checkbox_separator2.pack()
+        self.checkbox_frame2.pack(fill=tk.BOTH, expand=True)
         self.checkbox_walk.pack(side=tk.LEFT, padx=(0, 10))
         self.checkbox_loot.pack(side=tk.LEFT, padx=(0, 10))
         self.checkbox_drop.pack(side=tk.LEFT, padx=(0, 0))
-        self.checkbox_separator2.pack()
-        self.checkbox_frame2.pack(fill=tk.BOTH, expand=True)
+        self.checkbox_separator3.pack()
+        self.checkbox_frame3.pack(fill=tk.BOTH, expand=True)
         self.checkbox_heal.pack(side=tk.LEFT, padx=(0, 10))
         self.checkbox_attack.pack(side=tk.LEFT, padx=(0, 10))
         self.checkbox_strike.pack(side=tk.LEFT, padx=(0, 10))
-        self.checkbox_separator3.pack()
-        self.checkbox_frame3.pack(fill=tk.BOTH, expand=True)
+        self.checkbox_separator4.pack()
+        self.checkbox_frame4.pack(fill=tk.BOTH, expand=True)
         self.checkbox_eat.pack(side=tk.LEFT, padx=(0, 10))
         self.checkbox_ring.pack(side=tk.LEFT, padx=(0, 10))
         self.checkbox_utura.pack(side=tk.LEFT, padx=(0, 10))

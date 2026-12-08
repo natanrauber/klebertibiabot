@@ -1,7 +1,52 @@
 import os
 
+import lib.config as config_module
 from lib.config import Config
 from lib.utils.dir import Dir
+
+
+# Monitor
+def test_get_monitor_default():
+    assert Config.getMonitor() == 0
+
+
+def test_get_monitor_list():
+    old = config_module.get_monitors
+    config_module.get_monitors = lambda: [object(), object()]
+    try:
+        assert Config.getMonitorList() == ["Monitor 0", "Monitor 1"]
+    finally:
+        config_module.get_monitors = old
+
+
+def test_set_monitor():
+    old = config_module.get_monitors
+    config_module.get_monitors = lambda: [object(), object()]
+    try:
+        Config.setMonitor(1)
+        assert Config.getMonitor() == 1
+        Config.setMonitor(0)
+        assert Config.getMonitor() == 0
+    finally:
+        config_module.get_monitors = old
+
+
+def test_set_monitor_invalid():
+    old = config_module.get_monitors
+    config_module.get_monitors = lambda: [object(), object()]
+    try:
+        for bad in (-1, 2):
+            try:
+                Config.setMonitor(bad)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(
+                    f"setMonitor({bad}) did not raise ValueError"
+                )
+    finally:
+        config_module.get_monitors = old
+    assert Config.getMonitor() == 0
 
 
 # Reset

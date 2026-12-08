@@ -75,6 +75,20 @@ class Config:
         return monitor
 
     @staticmethod
+    def setMonitor(value: int):
+        global monitor
+        monitors = get_monitors()
+        if value < 0 or value >= len(monitors):
+            raise ValueError(
+                f"Unknown monitor: {value!r} (expected 0-{len(monitors) - 1})"
+            )
+        monitor = value
+
+    @staticmethod
+    def getMonitorList() -> list[str]:
+        return [f"Monitor {i}" for i in range(len(get_monitors()))]
+
+    @staticmethod
     def getMonitorWidth() -> int:
         return int((get_monitors()[Config.getMonitor()].width))
 
