@@ -81,6 +81,7 @@ class GUIManager:
         self.dropdown_server = ttk.OptionMenu(
             self.checkbox_frame1,
             self.selected_server,
+            Config.getServer(),
             *SERVER_OPTIONS,
             command=self.selectServer,
         )
