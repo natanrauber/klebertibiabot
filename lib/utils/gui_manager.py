@@ -9,7 +9,6 @@ from lib.config import (
     HASTE_KEY,
     HEAL_KEY,
     RING_KEY,
-    SERVER_OPTIONS,
     STRIKE_KEY,
     UTURA_KEY,
     Config,
@@ -24,6 +23,7 @@ from lib.utils.dir import Dir
 from lib.utils.folder_manager import FolderManager
 from lib.utils.interface import GameUI
 from lib.utils.status import Status
+from lib.utils.window_manager import WindowManager
 
 
 class GUIManager:
@@ -78,20 +78,23 @@ class GUIManager:
         )
         self.checkbox_frame1 = ttk.Frame(self.frame, style="Custom.TFrame")
         self.selected_server = tk.StringVar(self.checkbox_frame1)
-        self.selected_server.set(Config.getServer())
+        self.selected_server.set(f"Server: {Config.getServer()}")
         self.dropdown_server = ttk.OptionMenu(
             self.checkbox_frame1,
             self.selected_server,
-            Config.getServer(),
-            *SERVER_OPTIONS,
+            f"Server: {Config.getServer()}",
+            *Config.getServerList(),
             command=self.selectServer,
         )
+        self.server_monitor_separator = ttk.Frame(
+            self.checkbox_frame1, height=10, width=8, style="Custom.TFrame"
+        )
         self.selected_monitor = tk.StringVar(self.checkbox_frame1)
-        self.selected_monitor.set(f"Monitor {Config.getMonitor()}")
+        self.selected_monitor.set(f"Monitor: {Config.getMonitor()}")
         self.dropdown_monitor = ttk.OptionMenu(
             self.checkbox_frame1,
             self.selected_monitor,
-            f"Monitor {Config.getMonitor()}",
+            f"Monitor: {Config.getMonitor()}",
             *Config.getMonitorList(),
             command=self.selectMonitor,
         )
@@ -270,6 +273,7 @@ class GUIManager:
             new_server = value.get()
         else:
             new_server = value
+        new_server = new_server.removeprefix("Server: ")
         if new_server == Config.getServer():
             return
         if not Status.is_paused():
@@ -283,6 +287,11 @@ class GUIManager:
         self.resetModuleCheckboxes()
         self.resetHuntAndContainer()
         setup()
+        # setup() minimizes every window (Win+M) and then brings them back;
+        # make sure the Tibia client and the bot itself are restored before
+        # reload() re-locates the modules.
+        WindowManager.activate("Tibia -")
+        WindowManager.activate(uid)
         self.reload()
         Console.log(f"Server: {Config.getServer()}")
 
@@ -291,7 +300,7 @@ class GUIManager:
             label = value.get()
         else:
             label = value
-        new_monitor = int(label.rsplit(" ", 1)[1])
+        new_monitor = int(label.removeprefix("Monitor: "))
         if new_monitor == Config.getMonitor():
             return
         Config.setMonitor(new_monitor)
@@ -518,8 +527,11 @@ class GUIManager:
         # checkboxes
         self.checkbox_separator1.pack()
         self.checkbox_frame1.pack(fill=tk.BOTH, expand=True)
-        self.dropdown_server.pack(side=tk.LEFT, padx=(0, 10))
-        self.dropdown_monitor.pack(side=tk.LEFT, padx=(0, 0))
+        self.dropdown_server.configure(width=24)
+        self.dropdown_server.pack(side=tk.LEFT)
+        self.server_monitor_separator.pack(side=tk.LEFT)
+        self.dropdown_monitor.configure(width=24)
+        self.dropdown_monitor.pack(side=tk.LEFT)
         self.checkbox_separator2.pack()
         self.checkbox_frame2.pack(fill=tk.BOTH, expand=True)
         self.checkbox_walk.pack(side=tk.LEFT, padx=(0, 10))

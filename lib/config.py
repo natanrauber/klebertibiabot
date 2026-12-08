@@ -14,9 +14,9 @@ from lib.utils.keyboard import Key, KeyCode
 monitor: int = 0
 visible_taskbar: bool = False
 
-# Server ("default" = OT Server off, "Pagodera" = OT Server on)
-server: str = "default"
-SERVER_OPTIONS: tuple[str, str] = ("default", "Pagodera")
+# Server ("Tibia.com" = OT Server off, "Pagodera" = OT Server on)
+server: str = "Tibia.com"
+SERVER_OPTIONS: tuple[str, str] = ("Tibia.com", "Pagodera")
 
 # Attack
 attack: bool = False
@@ -86,7 +86,7 @@ class Config:
 
     @staticmethod
     def getMonitorList() -> list[str]:
-        return [f"Monitor {i}" for i in range(len(get_monitors()))]
+        return [f"Monitor: {i}" for i in range(len(get_monitors()))]
 
     @staticmethod
     def getMonitorWidth() -> int:
@@ -128,14 +128,18 @@ class Config:
         server = value
         Dir.setServer(value)
 
-    # OT Server (compatibility: "Pagodera" = OT Server on, "default" = off)
+    @staticmethod
+    def getServerList() -> list[str]:
+        return [f"Server: {s}" for s in SERVER_OPTIONS]
+
+    # OT Server (compatibility: "Pagodera" = OT Server on, "Tibia.com" = off)
     @staticmethod
     def getOTServer() -> bool:
         return Config.getServer() == "Pagodera"
 
     @staticmethod
     def setOTServer(value: bool):
-        Config.setServer("Pagodera" if value else "default")
+        Config.setServer("Pagodera" if value else "Tibia.com")
 
     # Reset
     @staticmethod

@@ -34,7 +34,7 @@ class _DirMeta(type):
 
 class Dir(metaclass=_DirMeta):
     CWD = os.getcwd().replace("\\", "/")
-    _server: str = "default"
+    _server: str = "Tibia.com"
     # Runtime folders, shared by every server.
     SESSION = f"{CWD}/images/session"
     TEMP = f"{CWD}/images/temp"

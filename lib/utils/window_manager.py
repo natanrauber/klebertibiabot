@@ -13,5 +13,12 @@ class WindowManager:
         return False
 
     @staticmethod
-    def activate(name: str) -> None:
-        wsh.AppActivate(name)
+    def activate(name: str) -> bool:
+        # A window that is not open (e.g. the Tibia client at the login
+        # screen, whose title has no " - " suffix) must not abort the
+        # caller: setup() activates several windows in a row, and one
+        # missing window used to leave every window minimized.
+        try:
+            return bool(wsh.AppActivate(name))
+        except Exception:  # noqa: BLE001 - any COM failure means "not found"
+            return False

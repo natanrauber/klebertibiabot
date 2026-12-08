@@ -14,7 +14,7 @@ def test_get_monitor_list():
     old = config_module.get_monitors
     config_module.get_monitors = lambda: [object(), object()]
     try:
-        assert Config.getMonitorList() == ["Monitor 0", "Monitor 1"]
+        assert Config.getMonitorList() == ["Monitor: 0", "Monitor: 1"]
     finally:
         config_module.get_monitors = old
 
@@ -80,12 +80,12 @@ def test_reset_defaults():
     assert Config.getScreenCenterY() == 0
     assert Config.getSqmSize() == 0
     assert Config.getServer() == "Pagodera"
-    Config.setServer("default")
+    Config.setServer("Tibia.com")
 
 
 # OT Server
 def test_get_OTServer():
-    Config.setServer("default")
+    Config.setServer("Tibia.com")
     assert Config.getOTServer() is False
 
 
@@ -97,21 +97,25 @@ def test_set_OTServer():
 
 # Server
 def test_get_server_default():
-    Config.setServer("default")
-    assert Config.getServer() == "default"
+    Config.setServer("Tibia.com")
+    assert Config.getServer() == "Tibia.com"
     assert Config.getOTServer() is False
+
+
+def test_get_server_list():
+    assert Config.getServerList() == ["Server: Tibia.com", "Server: Pagodera"]
 
 
 def test_set_server_pagodera():
     Config.setServer("Pagodera")
     assert Config.getServer() == "Pagodera"
     assert Config.getOTServer() is True
-    Config.setServer("default")
+    Config.setServer("Tibia.com")
 
 
 def test_set_OTServer_updates_server():
     Config.setOTServer(False)
-    assert Config.getServer() == "default"
+    assert Config.getServer() == "Tibia.com"
     Config.setOTServer(True)
     assert Config.getServer() == "Pagodera"
     Config.setOTServer(False)
@@ -124,7 +128,7 @@ def test_set_server_invalid():
         pass
     else:
         raise AssertionError("setServer did not raise ValueError")
-    Config.setServer("default")
+    Config.setServer("Tibia.com")
 
 
 # Attack
