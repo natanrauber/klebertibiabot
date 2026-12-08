@@ -17,6 +17,7 @@ from lib.config import (
 from lib.main_loop import main_loop
 from lib.modules.attack import disable_attack, enable_attack, setupAttack
 from lib.modules.walk import getHuntList, setHunt
+from lib.setup import setup
 from lib.uid import uid
 from lib.utils.console import Console
 from lib.utils.dir import Dir
@@ -165,8 +166,8 @@ class GUIManager:
         )
 
         # dropdowns
-        selected_hunt = tk.StringVar(self.frame)
-        selected_hunt.set(getHuntList()[1])
+        self.selected_hunt = tk.StringVar(self.frame)
+        self.selected_hunt.set(getHuntList()[1])
         self.selectHunt(value=getHuntList()[1])
         self.dropdown_separator1 = ttk.Frame(
             self.frame, height=10, width=10, style="Custom.TFrame"
@@ -174,19 +175,19 @@ class GUIManager:
         self.dropdown_frame = ttk.Frame(self.frame, style="Custom.TFrame")
         self.dropdown_hunt = ttk.OptionMenu(
             self.dropdown_frame,
-            selected_hunt,
+            self.selected_hunt,
             *getHuntList(),
             command=self.selectHunt,
         )
-        selected_container = tk.StringVar(self.frame)
-        selected_container.set(GameUI.getContainerList()[1])
+        self.selected_container = tk.StringVar(self.frame)
+        self.selected_container.set(GameUI.getContainerList()[1])
         GameUI.setContainer(GameUI.getContainerList()[1])
         self.dropdown_separator2 = ttk.Frame(
             self.dropdown_frame, height=10, width=8, style="Custom.TFrame"
         )
         self.dropdown_container = ttk.OptionMenu(
             self.dropdown_frame,
-            selected_container,
+            self.selected_container,
             *GameUI.getContainerList(),
             command=self.selectContainer,
         )
@@ -253,11 +254,49 @@ class GUIManager:
 
     def selectServer(self, value: StringVar | str):
         if isinstance(value, StringVar):
-            Config.setServer(value.get())
+            new_server = value.get()
         else:
-            Config.setServer(value)
+            new_server = value
+        if new_server == Config.getServer():
+            return
+        if not Status.is_paused():
+            self.pause()
+        Config.setServer(new_server)
+        was_attack = Config.getAttack()
+        Config.resetDefaults()
+        if was_attack:
+            disable_attack()
+            FolderManager.delete_file(f"{Dir.SESSION}/battle.png")
+        self.resetModuleCheckboxes()
+        self.resetHuntAndContainer()
+        setup()
         self.reload()
         Console.log(f"Server: {Config.getServer()}")
+
+    def resetModuleCheckboxes(self):
+        for var in self.option_vars:
+            var.set(False)
+        for checkbox in (
+            self.checkbox_walk,
+            self.checkbox_loot,
+            self.checkbox_drop,
+            self.checkbox_heal,
+            self.checkbox_attack,
+            self.checkbox_strike,
+            self.checkbox_eat,
+            self.checkbox_ring,
+            self.checkbox_utura,
+            self.checkbox_haste,
+        ):
+            checkbox.state(["!selected"])  # type: ignore
+
+    def resetHuntAndContainer(self):
+        default_hunt = getHuntList()[1]
+        self.selected_hunt.set(default_hunt)
+        setHunt(default_hunt)
+        default_container = GameUI.getContainerList()[1]
+        self.selected_container.set(default_container)
+        GameUI.setContainer(default_container)
 
     def toggleAttack(self):
         self.checkbox_attack.state(  # type: ignore

@@ -123,6 +123,27 @@ class Config:
     def setOTServer(value: bool):
         Config.setServer("Pagodera" if value else "default")
 
+    # Reset
+    @staticmethod
+    def resetDefaults():
+        """Reset every module toggle to its startup default (off).
+
+        The server selection is left untouched: the caller switches the
+        server first and then resets everything else around it.
+        """
+        Config.setAttack(False)
+        Config.setHeal(False)
+        Config.setLoot(False)
+        Config.setWalk(False)
+        Config.setEat(False)
+        Config.setDrop(False)
+        Config.setHaste(False)
+        Config.setRing(False)
+        Config.setUtura(False)
+        Config.setStrike(False)
+        Config.setScreenCenter(0, 0)
+        Config.setSqmSize(0)
+
     # Attack
     @staticmethod
     def getAttack() -> bool:
