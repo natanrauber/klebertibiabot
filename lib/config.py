@@ -11,7 +11,7 @@ from lib.utils.keyboard import Key, KeyCode
 # Expected projector window size: 1020x318
 
 # Screen
-monitor: int = 1
+monitor: int = 0
 visible_taskbar: bool = False
 
 # Server ("default" = OT Server off, "Pagodera" = OT Server on)
