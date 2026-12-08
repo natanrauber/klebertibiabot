@@ -7,14 +7,15 @@ from lib.utils.image_locator import ImageLocator
 from lib.utils.interface import GameUI
 from lib.utils.keyboard import Keyboard
 
-_stat_haste: str = f"{Dir.INTERFACE}/stat_haste.png"
+def _stat_haste() -> str:
+    return f"{Dir.INTERFACE}/stat_haste.png"
 
 
 class Haste:
     @staticmethod
     def status() -> bool:
         _box = ImageLocator.get_pos_on_region(
-            _stat_haste,
+            _stat_haste(),
             GameUI.getStatsWindow(),
             grayscale=True,
         )

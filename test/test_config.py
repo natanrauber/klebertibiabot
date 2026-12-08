@@ -3,12 +3,46 @@ from lib.config import Config
 
 # OT Server
 def test_get_OTServer():
+    Config.setServer("default")
     assert Config.getOTServer() is False
 
 
 def test_set_OTServer():
     Config.setOTServer(True)
     assert Config.getOTServer() is True
+    Config.setOTServer(False)
+
+
+# Server
+def test_get_server_default():
+    Config.setServer("default")
+    assert Config.getServer() == "default"
+    assert Config.getOTServer() is False
+
+
+def test_set_server_pagodera():
+    Config.setServer("Pagodera")
+    assert Config.getServer() == "Pagodera"
+    assert Config.getOTServer() is True
+    Config.setServer("default")
+
+
+def test_set_OTServer_updates_server():
+    Config.setOTServer(False)
+    assert Config.getServer() == "default"
+    Config.setOTServer(True)
+    assert Config.getServer() == "Pagodera"
+    Config.setOTServer(False)
+
+
+def test_set_server_invalid():
+    try:
+        Config.setServer("invalid")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("setServer did not raise ValueError")
+    Config.setServer("default")
 
 
 # Attack

@@ -9,6 +9,7 @@ from lib.config import (
     HASTE_KEY,
     HEAL_KEY,
     RING_KEY,
+    SERVER_OPTIONS,
     STRIKE_KEY,
     UTURA_KEY,
     Config,
@@ -75,12 +76,13 @@ class GUIManager:
             self.frame, height=10, width=10, style="Custom.TFrame"
         )
         self.checkbox_frame1 = ttk.Frame(self.frame, style="Custom.TFrame")
-        self.checkbox_otserver = ttk.Checkbutton(
+        self.selected_server = tk.StringVar(self.checkbox_frame1)
+        self.selected_server.set(Config.getServer())
+        self.dropdown_server = ttk.OptionMenu(
             self.checkbox_frame1,
-            text="OTServer",
-            variable=self.option_vars[0],
-            style="Custom.TCheckbutton",
-            command=self.toggle_otserver,
+            self.selected_server,
+            *SERVER_OPTIONS,
+            command=self.selectServer,
         )
         self.checkbox_walk = ttk.Checkbutton(
             self.checkbox_frame1,
@@ -248,16 +250,13 @@ class GUIManager:
 
         Console.log("Reload complete")
 
-    def toggle_otserver(self):
-        self.checkbox_otserver.state(  # type: ignore
-            ["!selected" if Config.getOTServer() else "selected"],
-        )
-        if Config.getOTServer():
-            Config.setOTServer(False)
+    def selectServer(self, value: StringVar | str):
+        if isinstance(value, StringVar):
+            Config.setServer(value.get())
         else:
-            Config.setOTServer(True)
+            Config.setServer(value)
         self.reload()
-        Console.log(f"OTServer: {Config.getOTServer()}")
+        Console.log(f"Server: {Config.getServer()}")
 
     def toggleAttack(self):
         self.checkbox_attack.state(  # type: ignore
@@ -454,7 +453,7 @@ class GUIManager:
         # checkboxes
         self.checkbox_separator1.pack()
         self.checkbox_frame1.pack(fill=tk.BOTH, expand=True)
-        self.checkbox_otserver.pack(side=tk.LEFT, padx=(0, 10))
+        self.dropdown_server.pack(side=tk.LEFT, padx=(0, 10))
         self.checkbox_walk.pack(side=tk.LEFT, padx=(0, 10))
         self.checkbox_loot.pack(side=tk.LEFT, padx=(0, 10))
         self.checkbox_drop.pack(side=tk.LEFT, padx=(0, 0))
@@ -496,7 +495,6 @@ class GUIManager:
 
     def start(self):
         self.configure_widgets()
-        self.toggle_otserver()
         self.rootWindow.mainloop()
 
 

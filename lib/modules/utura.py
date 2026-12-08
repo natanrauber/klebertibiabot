@@ -8,14 +8,15 @@ from lib.utils.image_locator import ImageLocator
 from lib.utils.interface import GameUI
 from lib.utils.keyboard import Keyboard
 
-_stat_utura: str = f"{Dir.INTERFACE}/stat_utura.png"
+def _stat_utura() -> str:
+    return f"{Dir.INTERFACE}/stat_utura.png"
 
 
 class Utura:
     @staticmethod
     def status() -> bool:
         _box = ImageLocator.get_pos_on_region(
-            _stat_utura,
+            _stat_utura(),
             GameUI.getStatsWindow(),
             grayscale=True,
         )

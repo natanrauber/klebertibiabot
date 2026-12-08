@@ -8,7 +8,8 @@ from lib.utils.image_locator import ImageLocator
 from lib.utils.interface import GameUI
 from lib.utils.keyboard import Keyboard
 
-_stat_hungry: str = f"{Dir.INTERFACE}/stat_hungry.png"
+def _stat_hungry() -> str:
+    return f"{Dir.INTERFACE}/stat_hungry.png"
 
 
 class Food:
@@ -21,7 +22,7 @@ class Food:
     @staticmethod
     def status() -> bool:
         _box = ImageLocator.get_pos_on_region(
-            _stat_hungry,
+            _stat_hungry(),
             GameUI.getStatsWindow(),
             grayscale=True,
         )

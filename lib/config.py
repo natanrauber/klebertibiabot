@@ -14,8 +14,9 @@ from lib.utils.keyboard import Key, KeyCode
 monitor: int = 1
 visible_taskbar: bool = False
 
-# OT Server
-otserver: bool = False
+# Server ("default" = OT Server off, "Pagodera" = OT Server on)
+server: str = "default"
+SERVER_OPTIONS: tuple[str, str] = ("default", "Pagodera")
 
 # Attack
 attack: bool = False
@@ -97,16 +98,30 @@ class Config:
         Console.log(f"Taskbar: {taskbar}")
         Console.log("--------------------")
 
-    # OT Server
+    # Server
+    @staticmethod
+    def getServer() -> str:
+        global server
+        return server
+
+    @staticmethod
+    def setServer(value: str):
+        global server
+        if value not in SERVER_OPTIONS:
+            raise ValueError(
+                f"Unknown server: {value!r} (expected one of {SERVER_OPTIONS})"
+            )
+        server = value
+        Dir.setServer(value)
+
+    # OT Server (compatibility: "Pagodera" = OT Server on, "default" = off)
     @staticmethod
     def getOTServer() -> bool:
-        global otserver
-        return otserver
+        return Config.getServer() == "Pagodera"
 
     @staticmethod
     def setOTServer(value: bool):
-        global otserver
-        otserver = value
+        Config.setServer("Pagodera" if value else "default")
 
     # Attack
     @staticmethod
