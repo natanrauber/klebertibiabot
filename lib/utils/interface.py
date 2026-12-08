@@ -1,6 +1,5 @@
 from typing import List, Optional
 
-import pyautogui
 from pyscreeze import Box
 
 from lib.config import Config
@@ -9,35 +8,72 @@ from lib.utils.dir import Dir
 from lib.utils.image_locator import ImageLocator
 from lib.utils.status import Status
 
-# battle
-_battle_window_header = f"{Dir.INTERFACE}/battle_window_title.png"
-_battle_window_footer = f"{Dir.INTERFACE}/window_footer.png"
+# battle (resolved at call time: the image folder follows the selected server)
+def _battle_window_header() -> str:
+    return f"{Dir.INTERFACE}/battle_window_title.png"
+
+
+def _battle_window_footer() -> str:
+    return f"{Dir.INTERFACE}/window_footer.png"
+
+
 battle_window: Box = Box(0, 0, 0, 0)
 
 # stats
-_stop_button = f"{Dir.INTERFACE}/stop_button.png"
+def _stop_button() -> str:
+    return f"{Dir.INTERFACE}/stop_button.png"
+
+
 stats_window: Box = Box(0, 0, 0, 0)
 
 # screen center
-_local_chat = f"{Dir.INTERFACE}/local_chat.png"
-_store_button1 = f"{Dir.INTERFACE}/store_button1.png"
-_store_button2 = f"{Dir.INTERFACE}/store_button2.png"
-_store_button3 = f"{Dir.INTERFACE}/store_button3.png"
+def _local_chat() -> str:
+    return f"{Dir.INTERFACE}/local_chat.png"
+
+
+def _store_button1() -> str:
+    return f"{Dir.INTERFACE}/store_button1.png"
+
+
+def _store_button2() -> str:
+    return f"{Dir.INTERFACE}/store_button2.png"
+
+
+def _store_button3() -> str:
+    return f"{Dir.INTERFACE}/store_button3.png"
+
+
 game_window: Box = Box(0, 0, 0, 0)
 center_sqm: Box = Box(0, 0, 0, 0)
 
 # containers
-_container_window_footer = f"{Dir.INTERFACE}/window_footer.png"
+def _container_window_footer() -> str:
+    return f"{Dir.INTERFACE}/window_footer.png"
+
+
 container_window_list: List[Box] = []
 selected_container: str = ""
 
 # health bar
-_health_bar_list = Dir.getFiles(Dir.HEALTH)
+def _health_bar_list() -> list[str]:
+    return Dir.getFiles(Dir.HEALTH)
+
+
 health_bar: Box = Box(0, 0, 0, 0)
 
 # map
-_map_controls = f"{Dir.INTERFACE}/map_controls.png"
+def _map_controls() -> str:
+    return f"{Dir.INTERFACE}/map_controls.png"
+
+
 map: Box = Box(0, 0, 0, 0)
+
+# slots
+def _empty_ring_slot() -> str:
+    return f"{Dir.INTERFACE}/empty_ring_slot.png"
+
+
+ring_slot: Box = Box(0, 0, 0, 0)
 
 
 class GameUI:
@@ -52,7 +88,7 @@ class GameUI:
         global battle_window
         try:
             _box = ImageLocator.locate_window(
-                _battle_window_header, _battle_window_footer, save_as="battle"
+                _battle_window_header(), _battle_window_footer(), save_as="battle"
             )
             if isinstance(_box, Box):
                 battle_window = _box
@@ -73,7 +109,7 @@ class GameUI:
     def locateStatsWindow():
         global stats_window
         try:
-            _box = ImageLocator.get_pos(_stop_button)
+            _box = ImageLocator.get_pos(_stop_button())
             if isinstance(_box, Box):
                 stats_window = Box(_box.left - 118, _box.top, 108, 13)
                 screenshot_path = f"{Dir.SESSION}/stats_window.png"
@@ -83,6 +119,27 @@ class GameUI:
                 Status.exit()
         except Exception:
             Console.log("Cannot find stats window")
+            Status.exit()
+
+    @staticmethod
+    def getRingSlot() -> Box:
+        global ring_slot
+        return ring_slot
+
+    @staticmethod
+    def locateRingSlot():
+        global ring_slot
+        try:
+            _box = ImageLocator.get_pos(_empty_ring_slot())
+            if isinstance(_box, Box):
+                ring_slot = Box(_box.left - 7, _box.top - 10, 34, 34)
+                screenshot_path = f"{Dir.SESSION}/ring_slot.png"
+                ImageLocator.screenshot(screenshot_path, region=ring_slot)
+            else:
+                Console.log("Cannot find ring slot")
+                Status.exit()
+        except Exception:
+            Console.log("Cannot find ring slot")
             Status.exit()
 
     # screen center
@@ -101,12 +158,12 @@ class GameUI:
         global game_window
         global center_sqm
         try:
-            _box1 = ImageLocator.get_pos(_local_chat)
-            _box2 = ImageLocator.get_pos(_store_button1)
+            _box1 = ImageLocator.get_pos(_local_chat())
+            _box2 = ImageLocator.get_pos(_store_button1())
             if not isinstance(_box2, Box):
-                _box2 = ImageLocator.get_pos(_store_button2)
+                _box2 = ImageLocator.get_pos(_store_button2())
             if not isinstance(_box2, Box):
-                _box2 = ImageLocator.get_pos(_store_button3)
+                _box2 = ImageLocator.get_pos(_store_button3())
             if isinstance(_box1, Box) and isinstance(_box2, Box):
                 _box1 = Box(_box1.left - 13, _box1.top - 84, 50, 50)
                 _box2 = Box(_box2.left - 13, _box2.top + 23, 50, 50)
@@ -170,7 +227,7 @@ class GameUI:
         try:
             _boxes = ImageLocator.locate_all_windows(
                 f"{Dir.CONTAINERS}/{GameUI.getSelectedContainer()}.png",
-                _container_window_footer,
+                _container_window_footer(),
                 save_as="container",
             )
             if _boxes is None:
@@ -192,7 +249,7 @@ class GameUI:
         global health_bar
         try:
             _box: Optional[Box] = None
-            for i in _health_bar_list:
+            for i in _health_bar_list():
                 _box = ImageLocator.get_pos(i)
                 if isinstance(_box, Box):
                     break
@@ -217,7 +274,7 @@ class GameUI:
     def locateMap():
         global map
         try:
-            _box = ImageLocator.get_pos(_map_controls)
+            _box = ImageLocator.get_pos(_map_controls())
             if isinstance(_box, Box):
                 map = Box(_box.left - 117, _box.top - 50, 106, 109)
                 ImageLocator.screenshot(f"{Dir.SESSION}/map.png", region=map)
