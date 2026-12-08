@@ -1,14 +1,85 @@
+import os
+
 from lib.config import Config
+from lib.utils.dir import Dir
+
+
+# Reset
+def test_reset_defaults():
+    os.makedirs(Dir.SESSION, exist_ok=True)
+    Config.setServer("Pagodera")
+    Config.setAttack(True)
+    Config.setHeal(True)
+    Config.setLoot(True)
+    Config.setWalk(True)
+    Config.setEat(True)
+    Config.setDrop(True)
+    Config.setHaste(True)
+    Config.setRing(True)
+    Config.setUtura(True)
+    Config.setStrike(True)
+    Config.setScreenCenter(100, 200)
+    Config.setSqmSize(40)
+    Config.resetDefaults()
+    assert Config.getAttack() is False
+    assert Config.getHeal() is False
+    assert Config.getLoot() is False
+    assert Config.getWalk() is False
+    assert Config.getEat() is False
+    assert Config.getDrop() is False
+    assert Config.getHaste() is False
+    assert Config.getRing() is False
+    assert Config.getUtura() is False
+    assert Config.getStrike() is False
+    assert Config.getScreenCenterX() == 0
+    assert Config.getScreenCenterY() == 0
+    assert Config.getSqmSize() == 0
+    assert Config.getServer() == "Pagodera"
+    Config.setServer("default")
 
 
 # OT Server
 def test_get_OTServer():
+    Config.setServer("default")
     assert Config.getOTServer() is False
 
 
 def test_set_OTServer():
     Config.setOTServer(True)
     assert Config.getOTServer() is True
+    Config.setOTServer(False)
+
+
+# Server
+def test_get_server_default():
+    Config.setServer("default")
+    assert Config.getServer() == "default"
+    assert Config.getOTServer() is False
+
+
+def test_set_server_pagodera():
+    Config.setServer("Pagodera")
+    assert Config.getServer() == "Pagodera"
+    assert Config.getOTServer() is True
+    Config.setServer("default")
+
+
+def test_set_OTServer_updates_server():
+    Config.setOTServer(False)
+    assert Config.getServer() == "default"
+    Config.setOTServer(True)
+    assert Config.getServer() == "Pagodera"
+    Config.setOTServer(False)
+
+
+def test_set_server_invalid():
+    try:
+        Config.setServer("invalid")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("setServer did not raise ValueError")
+    Config.setServer("default")
 
 
 # Attack

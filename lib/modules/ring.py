@@ -8,14 +8,15 @@ from lib.utils.image_locator import ImageLocator
 from lib.utils.interface import GameUI
 from lib.utils.keyboard import Keyboard
 
-_empty_ring_slot: str = f"{Dir.INTERFACE}/empty_ring_slot.png"
+def _empty_ring_slot() -> str:
+    return f"{Dir.INTERFACE}/empty_ring_slot.png"
 
 
 class Ring:
     @staticmethod
     def status() -> bool:
         _box = ImageLocator.get_pos_on_region(
-            _empty_ring_slot,
+            _empty_ring_slot(),
             GameUI.getRingSlot(),
             grayscale=True,
         )

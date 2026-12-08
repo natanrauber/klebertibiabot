@@ -14,8 +14,9 @@ from lib.utils.keyboard import Key, KeyCode
 monitor: int = 1
 visible_taskbar: bool = False
 
-# OT Server
-otserver: bool = False
+# Server ("default" = OT Server off, "Pagodera" = OT Server on)
+server: str = "default"
+SERVER_OPTIONS: tuple[str, str] = ("default", "Pagodera")
 
 # Attack
 attack: bool = False
@@ -97,16 +98,51 @@ class Config:
         Console.log(f"Taskbar: {taskbar}")
         Console.log("--------------------")
 
-    # OT Server
+    # Server
+    @staticmethod
+    def getServer() -> str:
+        global server
+        return server
+
+    @staticmethod
+    def setServer(value: str):
+        global server
+        if value not in SERVER_OPTIONS:
+            raise ValueError(
+                f"Unknown server: {value!r} (expected one of {SERVER_OPTIONS})"
+            )
+        server = value
+        Dir.setServer(value)
+
+    # OT Server (compatibility: "Pagodera" = OT Server on, "default" = off)
     @staticmethod
     def getOTServer() -> bool:
-        global otserver
-        return otserver
+        return Config.getServer() == "Pagodera"
 
     @staticmethod
     def setOTServer(value: bool):
-        global otserver
-        otserver = value
+        Config.setServer("Pagodera" if value else "default")
+
+    # Reset
+    @staticmethod
+    def resetDefaults():
+        """Reset every module toggle to its startup default (off).
+
+        The server selection is left untouched: the caller switches the
+        server first and then resets everything else around it.
+        """
+        Config.setAttack(False)
+        Config.setHeal(False)
+        Config.setLoot(False)
+        Config.setWalk(False)
+        Config.setEat(False)
+        Config.setDrop(False)
+        Config.setHaste(False)
+        Config.setRing(False)
+        Config.setUtura(False)
+        Config.setStrike(False)
+        Config.setScreenCenter(0, 0)
+        Config.setSqmSize(0)
 
     # Attack
     @staticmethod

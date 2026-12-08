@@ -15,7 +15,8 @@ from lib.utils.status import Status
 _active_cleaners: list[int] = []
 _last_checked: list[int] = []
 _lock_drop: bool = False
-_blackList: list[str] = Dir.getFiles(Dir.BLACKLIST)
+def _getBlackList() -> list[str]:
+    return Dir.getFiles(Dir.BLACKLIST)
 
 
 def cleanerAmount():
@@ -57,6 +58,7 @@ def getCleanerId():
 
 
 def getList(id: int):
+    _blackList = _getBlackList()
     _len = len(_blackList)
     _eachLen = int(_len / MAX_CLEANER_AMOUNT)
     _start = (_eachLen * (id + 1)) - _eachLen

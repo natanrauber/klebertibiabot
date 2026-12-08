@@ -12,7 +12,8 @@ from lib.utils.keyboard import Keyboard
 from lib.utils.mouse import Mouse
 from lib.utils.status import Status
 
-_barriers = Dir.getFiles(Dir.DESTROY)
+def _getBarriers() -> list[str]:
+    return Dir.getFiles(Dir.DESTROY)
 
 
 def setup_destroy():
@@ -27,7 +28,7 @@ def _getImageName(image: str) -> str:
 
 
 def locateAndDestroy():
-    for _image in _barriers:
+    for _image in _getBarriers():
         _box = ImageLocator.get_pos(_image, confidence=0.8)
         if isinstance(_box, Box):
             Status.sleep(3)

@@ -9,6 +9,7 @@ from lib.config import (
     HASTE_KEY,
     HEAL_KEY,
     RING_KEY,
+    SERVER_OPTIONS,
     STRIKE_KEY,
     UTURA_KEY,
     Config,
@@ -16,6 +17,7 @@ from lib.config import (
 from lib.main_loop import main_loop
 from lib.modules.attack import disable_attack, enable_attack, setupAttack
 from lib.modules.walk import getHuntList, setHunt
+from lib.setup import setup
 from lib.uid import uid
 from lib.utils.console import Console
 from lib.utils.dir import Dir
@@ -75,12 +77,14 @@ class GUIManager:
             self.frame, height=10, width=10, style="Custom.TFrame"
         )
         self.checkbox_frame1 = ttk.Frame(self.frame, style="Custom.TFrame")
-        self.checkbox_otserver = ttk.Checkbutton(
+        self.selected_server = tk.StringVar(self.checkbox_frame1)
+        self.selected_server.set(Config.getServer())
+        self.dropdown_server = ttk.OptionMenu(
             self.checkbox_frame1,
-            text="OTServer",
-            variable=self.option_vars[0],
-            style="Custom.TCheckbutton",
-            command=self.toggle_otserver,
+            self.selected_server,
+            Config.getServer(),
+            *SERVER_OPTIONS,
+            command=self.selectServer,
         )
         self.checkbox_walk = ttk.Checkbutton(
             self.checkbox_frame1,
@@ -162,8 +166,8 @@ class GUIManager:
         )
 
         # dropdowns
-        selected_hunt = tk.StringVar(self.frame)
-        selected_hunt.set(getHuntList()[1])
+        self.selected_hunt = tk.StringVar(self.frame)
+        self.selected_hunt.set(getHuntList()[1])
         self.selectHunt(value=getHuntList()[1])
         self.dropdown_separator1 = ttk.Frame(
             self.frame, height=10, width=10, style="Custom.TFrame"
@@ -171,19 +175,19 @@ class GUIManager:
         self.dropdown_frame = ttk.Frame(self.frame, style="Custom.TFrame")
         self.dropdown_hunt = ttk.OptionMenu(
             self.dropdown_frame,
-            selected_hunt,
+            self.selected_hunt,
             *getHuntList(),
             command=self.selectHunt,
         )
-        selected_container = tk.StringVar(self.frame)
-        selected_container.set(GameUI.getContainerList()[1])
+        self.selected_container = tk.StringVar(self.frame)
+        self.selected_container.set(GameUI.getContainerList()[1])
         GameUI.setContainer(GameUI.getContainerList()[1])
         self.dropdown_separator2 = ttk.Frame(
             self.dropdown_frame, height=10, width=8, style="Custom.TFrame"
         )
         self.dropdown_container = ttk.OptionMenu(
             self.dropdown_frame,
-            selected_container,
+            self.selected_container,
             *GameUI.getContainerList(),
             command=self.selectContainer,
         )
@@ -248,16 +252,51 @@ class GUIManager:
 
         Console.log("Reload complete")
 
-    def toggle_otserver(self):
-        self.checkbox_otserver.state(  # type: ignore
-            ["!selected" if Config.getOTServer() else "selected"],
-        )
-        if Config.getOTServer():
-            Config.setOTServer(False)
+    def selectServer(self, value: StringVar | str):
+        if isinstance(value, StringVar):
+            new_server = value.get()
         else:
-            Config.setOTServer(True)
+            new_server = value
+        if new_server == Config.getServer():
+            return
+        if not Status.is_paused():
+            self.pause()
+        Config.setServer(new_server)
+        was_attack = Config.getAttack()
+        Config.resetDefaults()
+        if was_attack:
+            disable_attack()
+            FolderManager.delete_file(f"{Dir.SESSION}/battle.png")
+        self.resetModuleCheckboxes()
+        self.resetHuntAndContainer()
+        setup()
         self.reload()
-        Console.log(f"OTServer: {Config.getOTServer()}")
+        Console.log(f"Server: {Config.getServer()}")
+
+    def resetModuleCheckboxes(self):
+        for var in self.option_vars:
+            var.set(False)
+        for checkbox in (
+            self.checkbox_walk,
+            self.checkbox_loot,
+            self.checkbox_drop,
+            self.checkbox_heal,
+            self.checkbox_attack,
+            self.checkbox_strike,
+            self.checkbox_eat,
+            self.checkbox_ring,
+            self.checkbox_utura,
+            self.checkbox_haste,
+        ):
+            checkbox.state(["!selected"])  # type: ignore
+
+    def resetHuntAndContainer(self):
+        default_hunt = getHuntList()[1]
+        self.selected_hunt.set(default_hunt)
+        setHunt(default_hunt)
+        default_container = GameUI.getContainerList()[1]
+        self.selected_container.set(default_container)
+        GameUI.setContainer(default_container)
 
     def toggleAttack(self):
         self.checkbox_attack.state(  # type: ignore
@@ -454,7 +493,7 @@ class GUIManager:
         # checkboxes
         self.checkbox_separator1.pack()
         self.checkbox_frame1.pack(fill=tk.BOTH, expand=True)
-        self.checkbox_otserver.pack(side=tk.LEFT, padx=(0, 10))
+        self.dropdown_server.pack(side=tk.LEFT, padx=(0, 10))
         self.checkbox_walk.pack(side=tk.LEFT, padx=(0, 10))
         self.checkbox_loot.pack(side=tk.LEFT, padx=(0, 10))
         self.checkbox_drop.pack(side=tk.LEFT, padx=(0, 0))
@@ -496,7 +535,6 @@ class GUIManager:
 
     def start(self):
         self.configure_widgets()
-        self.toggle_otserver()
         self.rootWindow.mainloop()
 
 
