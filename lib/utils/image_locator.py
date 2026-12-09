@@ -174,29 +174,34 @@ class ImageLocator:
     def locate_window(
         header_image: str, footer_image: str, save_as: Optional[str] = None
     ) -> Optional[Box]:
-        # One screenshot for both the header and the footer match. The
-        # footer is the first match at or below the header, within the
-        # header's horizontal span — the same window the header belongs to.
-        shot = ImageLocator.screenshot_bgr()
-        header = ImageLocator.get_pos(header_image, screenshot=shot)
+        # NOTE: the footer search below intentionally keeps the original
+        # per-100px region scan. A rewrite that matched the footer against
+        # the full screenshot picked the wrong footer (another window's),
+        # so the battle window rect was wrong. Correctness first; the
+        # setup-time cost here is one-off, not per tick.
+        header = ImageLocator.get_pos(header_image)
         if header is None:
             return None
         try:
-            header_template = _load_template(header_image, False)
-            if header_template is None:
-                return None
-            header_width = int(header_template.shape[1])
-            footers = ImageLocator.get_all_pos(footer_image, screenshot=shot)
             footer = None
-            for candidate in footers:
-                if candidate.top < header.top:
-                    continue
-                if candidate.left < header.left - 50:
-                    continue
-                if candidate.left > header.left + header_width:
-                    continue
-                footer = candidate
-                break
+            for i in range(int(Config.getMonitorHeight() - header.top) // 100):
+                region = Box(
+                    header.left,
+                    header.top,
+                    header.width,
+                    (i + 1) * 100,
+                )
+                footer = ImageLocator.get_pos_on_region(footer_image, region)
+                if footer is not None:
+                    break
+            if footer is None:
+                region = Box(
+                    header.left,
+                    header.top,
+                    header.width,
+                    Config.getMonitorHeight() - header.top,
+                )
+                footer = ImageLocator.get_pos_on_region(footer_image, region)
             if footer is None:
                 return None
             window = Box(
@@ -219,28 +224,34 @@ class ImageLocator:
     ) -> Optional[List[Box]]:
         windows: List[Box] = []
         try:
-            # One screenshot for all header and footer matches.
-            shot = ImageLocator.screenshot_bgr()
-            header_template = _load_template(header_image, False)
-            header_width = (
-                int(header_template.shape[1])
-                if header_template is not None
-                else 0
-            )
-            footers = ImageLocator.get_all_pos(footer_image, screenshot=shot)
-            for header in ImageLocator.get_all_pos(
-                header_image, screenshot=shot
-            ):
+            for header in ImageLocator.get_all_pos(header_image):
                 footer: Optional[Box] = None
-                for candidate in footers:
-                    if candidate.top < header.top:
-                        continue
-                    if candidate.left < header.left - 50:
-                        continue
-                    if candidate.left > header.left + header_width:
-                        continue
-                    footer = candidate
-                    break
+                for i in range(
+                    int(Config.getMonitorHeight() - header.top) // 100,
+                ):
+                    region = Box(
+                        header.left,
+                        header.top,
+                        header.width,
+                        (i + 1) * 100,
+                    )
+                    footer = ImageLocator.get_pos_on_region(
+                        footer_image,
+                        region,
+                    )
+                    if footer is not None:
+                        break
+                if footer is None:
+                    region = Box(
+                        header.left,
+                        header.top,
+                        header.width,
+                        Config.getMonitorHeight() - header.top,
+                    )
+                    footer = ImageLocator.get_pos_on_region(
+                        footer_image,
+                        region,
+                    )
                 if isinstance(footer, Box):
                     window = Box(
                         header.left,
