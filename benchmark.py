@@ -1,19 +1,23 @@
-"""Benchmark the image locator (klebertibiabot issue #16).
+"""Benchmark the image locator and the decision loop (klebertibiabot).
 
-Measures, on the real screen, how long the bot's image-location work takes:
+Two modes, both run on the real screen with the Tibia client open and
+logged in, on the server and monitor the bot is configured for:
 
-  - a full-monitor screenshot
-  - ImageLocator.get_pos() for one template (the per-call cost the bot pays)
-  - ImageLocator.get_all_pos() for a template with many matches
-  - ImageLocator.locate_window() (battle window: header + footer scan)
-  - each GameUI.locate* method end to end
-  - a "setup cycle": the locates the bot runs when setting up
-
-Run it from the repo root, with the Tibia client open and logged in, on the
-server and monitor the bot is configured for:
+  - image locator (default): how long the bot's image-location work takes
+    (screenshot, get_pos, get_all_pos, locate_window, each GameUI.locate*
+    method, and a "setup cycle" of the locates the bot runs when setting up).
+    See issue #16.
+  - decision loop (--play): the bot actually plays for --duration seconds
+    (attack/loot/walk/heal) while the state checks that drive every
+    decision are timed (hasTarget, isAttacking, Healer.isWounded,
+    WindowManager.isActive/activate) and the actions taken are counted.
+    See issue #22.
 
     python benchmark.py [--iterations N] [--server Tibia.com|Pagodera]
                         [--monitor N] [--output results.json]
+    python benchmark.py --play [--duration SECONDS]
+                        [--server Tibia.com|Pagodera] [--monitor N]
+                        [--output results.json]
 
 Timings are meaningful even when nothing matches (the cost is the screenshot
 plus the template match), but the "matches" column tells you whether the
@@ -26,6 +30,7 @@ import json
 import os
 import statistics
 import sys
+import threading
 import time
 
 from lib.config import Config
@@ -96,6 +101,259 @@ def _print_table(results):
     print("times in ms; match = calls that found something")
 
 
+class _PlayRecorder:
+    """Thread-safe recorder for play-mode timings and action counts.
+
+    The Healer runs in its own thread while the main thread runs the
+    decision loop, so both record into the same tables.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        # name -> {"calls", "total_ms", "true", "errors"}
+        self.checks = {}
+        # name -> count
+        self.actions = {}
+
+    def timed(self, name, fn):
+        """Wrap fn so each call's duration is recorded."""
+
+        def wrapper(*args, **kwargs):
+            start = time.perf_counter()
+            result = None
+            raised = False
+            try:
+                result = fn(*args, **kwargs)
+            except Exception:
+                raised = True
+                raise
+            finally:
+                elapsed_ms = (time.perf_counter() - start) * 1000.0
+                with self._lock:
+                    entry = self.checks.setdefault(
+                        name,
+                        {"calls": 0, "total_ms": 0.0, "true": 0, "errors": 0},
+                    )
+                    entry["calls"] += 1
+                    entry["total_ms"] += elapsed_ms
+                    if result:
+                        entry["true"] += 1
+                    if raised:
+                        entry["errors"] += 1
+            return result
+
+        return wrapper
+
+    def counted(self, name, fn):
+        """Wrap fn so each call is counted (actions sleep by design, so
+        their duration is not a useful number)."""
+
+        def wrapper(*args, **kwargs):
+            with self._lock:
+                self.actions[name] = self.actions.get(name, 0) + 1
+            return fn(*args, **kwargs)
+
+        return wrapper
+
+
+def _run_play(args, environment):
+    """Playable benchmark (issue #22).
+
+    Runs the bot's real decision loop (executeAction) for --duration seconds
+    with the client open and logged in, actually playing, while timing the
+    state checks that drive every decision. The bot is paused again
+    afterwards so its worker threads stop. Returns 0 on success.
+    """
+    # Imports that need Windows (win32) live here, so the image-locator
+    # benchmark above still runs on other platforms.
+    try:
+        import lib.action as action_mod
+        import lib.modules.attack as attack_mod
+        import lib.modules.loot as loot_mod
+        import lib.modules.walk as walk_mod
+        from lib.action import executeAction
+        from lib.modules.attack import setupAttack
+        from lib.modules.heal import Healer
+        from lib.utils.status import Status
+        from lib.utils.window_manager import WindowManager
+    except ImportError as e:
+        print(f"play mode needs Windows (missing module: {e})")
+        return 2
+
+    recorder = _PlayRecorder()
+
+    # Time the state checks that read the game. executeAction resolves these
+    # names in lib.action (it imported them by name), so patch them there
+    # as well as where they are defined.
+    for module, name in (
+        (attack_mod, "hasTarget"),
+        (attack_mod, "isAttacking"),
+    ):
+        wrapped = recorder.timed(name, getattr(module, name))
+        setattr(module, name, wrapped)
+        setattr(action_mod, name, wrapped)
+
+    # Healer.isWounded is an instance method; patching the class covers the
+    # Healer thread that executeAction starts.
+    Healer.isWounded = recorder.timed("Healer.isWounded", Healer.isWounded)
+
+    # WindowManager ops are staticmethods reached through the class; re-wrap
+    # as staticmethods so every caller (Keyboard, Mouse, executeAction) is
+    # timed.
+    WindowManager.isActive = staticmethod(
+        recorder.timed("WindowManager.isActive", WindowManager.isActive)
+    )
+    WindowManager.activate = staticmethod(
+        recorder.timed("WindowManager.activate", WindowManager.activate)
+    )
+
+    # Count the actions taken; their durations include sleeps by design, so
+    # only the counts are recorded.
+    for module, name in (
+        (attack_mod, "attack"),
+        (loot_mod, "loot"),
+        (walk_mod, "walk"),
+    ):
+        wrapped = recorder.counted(f"action:{name}", getattr(module, name))
+        setattr(module, name, wrapped)
+        setattr(action_mod, name, wrapped)
+
+    # The state checks need located windows (battle window + target pixel for
+    # hasTarget/isAttacking, health bar for Healer.isWounded). Run the setup
+    # cycle first; abort with a clear message if the client is not visible.
+    print("locating windows for the play run...")
+    for name, fn in (
+        ("locateHealthBar", GameUI.locateHealthBar),
+        ("locateGameWindow", GameUI.locateGameWindow),
+        ("locateBattleWindow", GameUI.locateBattleWindow),
+        ("locateStatsWindow", GameUI.locateStatsWindow),
+        ("locateRingSlot", GameUI.locateRingSlot),
+        ("locateMap", GameUI.locateMap),
+    ):
+        if not fn():
+            print(f"setup failed: {name} did not match — is the client open "
+                  f"and logged in on {environment['server']}?")
+            return 2
+    if not setupAttack():
+        print("setup failed: setupAttack did not find the battle window — "
+              f"is the client open and logged in on {environment['server']}?")
+        return 2
+
+    # Enable the modules the decision loop exercises. Only attack/loot/walk/
+    # heal: no Drop/Destroy (destructive) and no stats modules (they consume
+    # supplies). Walk needs no hunt here; walk() is a no-op without
+    # waypoints and walkOnCooldown is still measured as a check.
+    Config.setAttack(True)
+    Config.setLoot(True)
+    Config.setWalk(True)
+    Config.setHeal(True)
+
+    print()
+    print("decision-loop benchmark (play mode)")
+    print(
+        f"server={environment['server']} monitor={environment['monitor']} "
+        f"duration={args.duration}s"
+    )
+    print("the bot WILL play (attack/loot/walk/heal) for this long. "
+          "Press Ctrl+C to stop early.")
+
+    Status.resume()
+    run_start = time.monotonic()
+    deadline = run_start + args.duration
+    tick_durations = []
+    tick_errors = 0
+    try:
+        while time.monotonic() < deadline:
+            start = time.perf_counter()
+            try:
+                executeAction()
+            except Exception:
+                tick_errors += 1
+            tick_durations.append(time.perf_counter() - start)
+    except KeyboardInterrupt:
+        print("stopped early by Ctrl+C")
+    finally:
+        Status.pause()
+    elapsed = time.monotonic() - run_start
+
+    tick_stat = _stats(tick_durations, 0, tick_errors) if tick_durations else None
+    print()
+    print(
+        f"ran {len(tick_durations)} ticks in {elapsed:.1f}s "
+        f"({len(tick_durations) / elapsed:.2f} ticks/sec)"
+        if elapsed > 0
+        else f"ran {len(tick_durations)} ticks"
+    )
+    if tick_stat:
+        print(
+            f"tick: mean {tick_stat['mean_ms']:.1f} ms, median "
+            f"{tick_stat['median_ms']:.1f} ms, p95 {tick_stat['p95_ms']:.1f} "
+            f"ms, min {tick_stat['min_ms']:.1f} ms, max "
+            f"{tick_stat['max_ms']:.1f} ms, errors {tick_errors}"
+        )
+
+    print()
+    header = (
+        f"{'state check':<28}{'calls':>7}{'mean':>9}{'total':>11}"
+        f"{'share':>8}{'true':>7}{'err':>5}"
+    )
+    print(header)
+    print("-" * len(header))
+    for name, entry in recorder.checks.items():
+        mean_ms = entry["total_ms"] / entry["calls"] if entry["calls"] else 0.0
+        share = 100.0 * entry["total_ms"] / (elapsed * 1000.0) if elapsed > 0 else 0.0
+        print(
+            f"{name:<28}{entry['calls']:>7}{mean_ms:>9.1f}"
+            f"{entry['total_ms']:>11.1f}{share:>7.1f}%"
+            f"{entry['true']:>7}{entry['errors']:>5}"
+        )
+    print("times in ms; share = fraction of the run spent in that check; "
+          "true = calls that found something")
+
+    print()
+    actions = dict(recorder.actions)
+    # Heals are the Healer pressing the heal key whenever isWounded is true.
+    heals = recorder.checks.get("Healer.isWounded", {}).get("true", 0)
+    if heals:
+        actions["heal"] = heals
+    if actions:
+        print("actions taken: " + ", ".join(
+            f"{name.replace('action:', '')}={count}"
+            for name, count in sorted(actions.items())
+        ))
+    else:
+        print("actions taken: none (no target, no loot, nothing to heal)")
+
+    if args.output:
+        checks_out = {}
+        for name, entry in recorder.checks.items():
+            checks_out[name] = {
+                "calls": entry["calls"],
+                "mean_ms": round(
+                    entry["total_ms"] / entry["calls"], 1
+                ) if entry["calls"] else 0.0,
+                "total_ms": round(entry["total_ms"], 1),
+                "true": entry["true"],
+                "errors": entry["errors"],
+            }
+        with open(args.output, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "environment": environment,
+                    "mode": "play",
+                    "duration_s": args.duration,
+                    "elapsed_s": round(elapsed, 1),
+                    "ticks": tick_stat,
+                    "checks": checks_out,
+                    "actions": actions,
+                },
+                f,
+                indent=2,
+            )
+        print(f"results written to {args.output}")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Benchmark the KleberTibiaBot image locator."
@@ -122,10 +380,25 @@ def main():
         default=None,
         help="optional JSON file to write the results to",
     )
+    parser.add_argument(
+        "--play",
+        action="store_true",
+        help="playable mode: run the bot for --duration seconds and time "
+        "the decision-loop state checks (issue #22)",
+    )
+    parser.add_argument(
+        "--duration",
+        type=int,
+        default=60,
+        help="play-mode run length in seconds (default: 60)",
+    )
     args = parser.parse_args()
 
     if args.iterations < 1:
         print("--iterations must be at least 1")
+        return 2
+    if args.play and args.duration < 1:
+        print("--duration must be at least 1")
         return 2
 
     try:
@@ -155,6 +428,9 @@ def main():
         "iterations": args.iterations,
         "template_folder": f"images/{Config.getServer()}",
     }
+    if args.play:
+        return _run_play(args, environment)
+
     print("image locator benchmark")
     print(
         f"server={environment['server']} monitor={environment['monitor']} "

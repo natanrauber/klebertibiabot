@@ -1,8 +1,14 @@
-# KleberTibiaBot image locator benchmark
+# KleberTibiaBot benchmark
 
-`benchmark.py` times the image locator, the part of the bot that finds UI
-elements on screen. It is the baseline for issue #16 (performance benchmark)
-and the starting point for issue #20 (100x performance improvement).
+`benchmark.py` times the bot on the real screen. It has two modes:
+
+- **Image locator** (default): the part of the bot that finds UI elements on
+  screen. It is the baseline for issue #16 (performance benchmark) and the
+  starting point for issue #20 (100x performance improvement).
+- **Decision loop** (`--play`): the bot actually plays for a minute while the
+  state checks that drive every decision are timed. See
+  [Playable decision-loop benchmark](#playable-decision-loop-benchmark).
+  It is the baseline for issue #22.
 
 ## What it measures
 
@@ -32,13 +38,13 @@ The Tibia client must be open and logged in on the selected server first.
 Tibia.com (default, 10 iterations, monitor 0):
 
 ```powershell
-(irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/feature/performance-benchmark/benchmark.ps1) | iex
+(irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/feature/benchmark-play-mode/benchmark.ps1) | iex
 ```
 
 Pagodera:
 
 ```powershell
-(irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/feature/performance-benchmark/benchmark.ps1) -replace '"Tibia.com"','"Pagodera"' | iex
+(irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/feature/benchmark-play-mode/benchmark.ps1) -replace '"Tibia.com"','"Pagodera"' | iex
 ```
 
 Or save `benchmark.ps1`, edit the settings at the top of the script
@@ -56,6 +62,54 @@ From a local clone, run `benchmark.py` directly:
 ```bash
 python benchmark.py [--iterations N] [--server Tibia.com|Pagodera] [--monitor N] [--output results.json]
 ```
+
+## Playable decision-loop benchmark
+
+`--play` runs the bot's real decision loop (`executeAction`) for a minute
+(default 60s, `--duration`) with the client open and logged in, actually
+playing, while timing the state checks that drive every decision. This is
+the part that matters most for #20: checking the current state of the game
+and taking actions based on it.
+
+**The bot WILL play.** It attacks, loots, walks and heals for the duration.
+Only those four modules are enabled (no Drop/Destroy, no stats modules), and
+no hunt/waypoints are needed — walk is measured as a check only. Press
+Ctrl+C to stop early; the bot is paused again afterwards so its worker
+threads stop.
+
+What it measures, per run:
+
+- `hasTarget` / `isAttacking` — the attack state checks, called on every
+  decision cycle. `hasTarget` is one pixel read; `isAttacking` loops over the
+  battle window in 20px steps reading one pixel per row.
+- `Healer.isWounded` — the Healer thread's health check, every 0.5s.
+- `WindowManager.isActive` / `activate` — the window checks at the top of
+  every decision cycle and on every key/mouse op.
+- `tick` — one full `executeAction()` decision cycle (mean, median, p95,
+  min, max, errors).
+- `actions taken` — how many attacks, loots, walks and heals happened.
+
+Each state check reports `calls`, `mean`, `total`, `share` (fraction of the
+run spent in that check), `true` (calls that found something) and `err`.
+The cheap flag reads (`hasLoot`, `walkOnCooldown`, `isAttackEnabled`) are
+internal bookkeeping, not screen reads, so they are not timed.
+
+Run it on Pagodera with `benchmark.ps1` (set `$Play = $true` in the script,
+or use the one-liner):
+
+```powershell
+(irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/feature/benchmark-play-mode/benchmark.ps1) -replace '"Tibia.com"','"Pagodera"' -replace '\$Play = \$false','\$Play = \$true' | iex
+```
+
+From a local clone:
+
+```bash
+python benchmark.py --play [--duration 60] [--server Tibia.com|Pagodera] [--monitor N] [--output results.json]
+```
+
+If the setup locates fail (battle window / health bar not found), the run
+aborts with a clear message — the client was probably not open, not logged
+in, or on the wrong server.
 
 ## How to read the output
 
@@ -106,4 +160,7 @@ no client at all gave 1704.7 ms.
   `images/pagodera/interface/`), so `locateRingSlot()` can never match on
   Tibia.com and is skipped there. The Ring module needs that template on
   Tibia.com.
-- After PR #21 merges, the branch in the one-liners above becomes `master`.
+- After this PR merges, the branch in the one-liners above becomes `master`
+  (and `benchmark.ps1`'s default `$BranchOrTag` should move to `master` too).
+  The old `feature/performance-benchmark` branch still exists, so its
+  one-liners keep working until it is deleted.
