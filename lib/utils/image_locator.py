@@ -72,6 +72,29 @@ class ImageLocator:
         return np.array(ImageLocator.screenshot())
 
     @staticmethod
+    def screenshot_region_rgb(region: Box) -> Optional[np.ndarray]:
+        """Capture a small region as an RGB NumPy array.
+
+        region is a Box(left, top, width, height) in virtual-screen
+        coordinates. Returns an RGB array (same values as pyautogui.pixel).
+        A small region grab is far cheaper than a full-screen one, which is
+        what the per-tick state checks use. Returns None on any failure.
+        """
+        try:
+            left = int(region.left)
+            top = int(region.top)
+            width = int(region.width)
+            height = int(region.height)
+            if width <= 0 or height <= 0:
+                return None
+            image = pyautogui.screenshot(region=(left, top, width, height))
+            if image is None:
+                return None
+            return np.array(image)
+        except Exception:
+            return None
+
+    @staticmethod
     def pixel_at(rgb_array, x: int, y: int):
         """(R, G, B) at virtual-screen coordinates (x, y) in an RGB array
         from screenshot_rgb(), or None if the point is outside the
