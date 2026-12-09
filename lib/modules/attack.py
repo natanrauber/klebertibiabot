@@ -36,9 +36,11 @@ def disable_attack():
         Console.log("attack disabled")
 
 
-def setupAttack():
-    GameUI.locateBattleWindow()
+def setupAttack() -> bool:
+    if not GameUI.locateBattleWindow():
+        return False
     _defTargetPixel()
+    return True
 
 
 def _defTargetPixel():

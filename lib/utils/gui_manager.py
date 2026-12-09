@@ -183,8 +183,8 @@ class GUIManager:
 
         # dropdowns
         self.selected_hunt = tk.StringVar(self.frame)
-        self.selected_hunt.set(getHuntList()[1])
-        self.selectHunt(value=getHuntList()[1])
+        self.selected_hunt.set(f"Waypoints: {getHuntList()[1]}")
+        self.selectHunt(value=f"Waypoints: {getHuntList()[1]}")
         self.dropdown_separator1 = ttk.Frame(
             self.frame, height=10, width=10, style="Custom.TFrame"
         )
@@ -192,11 +192,14 @@ class GUIManager:
         self.dropdown_hunt = ttk.OptionMenu(
             self.dropdown_frame,
             self.selected_hunt,
-            *getHuntList(),
+            f"Waypoints: {getHuntList()[1]}",
+            *[f"Waypoints: {h}" for h in getHuntList()],
             command=self.selectHunt,
         )
         self.selected_container = tk.StringVar(self.frame)
-        self.selected_container.set(GameUI.getContainerList()[1])
+        self.selected_container.set(
+            f"Container: {GameUI.getContainerList()[1]}"
+        )
         GameUI.setContainer(GameUI.getContainerList()[1])
         self.dropdown_separator2 = ttk.Frame(
             self.dropdown_frame, height=10, width=8, style="Custom.TFrame"
@@ -204,7 +207,8 @@ class GUIManager:
         self.dropdown_container = ttk.OptionMenu(
             self.dropdown_frame,
             self.selected_container,
-            *GameUI.getContainerList(),
+            f"Container: {GameUI.getContainerList()[1]}",
+            *[f"Container: {c}" for c in GameUI.getContainerList()],
             command=self.selectContainer,
         )
 
@@ -326,11 +330,27 @@ class GUIManager:
 
     def resetHuntAndContainer(self):
         default_hunt = getHuntList()[1]
-        self.selected_hunt.set(default_hunt)
+        self.selected_hunt.set(f"Waypoints: {default_hunt}")
         setHunt(default_hunt)
         default_container = GameUI.getContainerList()[1]
-        self.selected_container.set(default_container)
+        self.selected_container.set(f"Container: {default_container}")
         GameUI.setContainer(default_container)
+
+    def _tryEnable(self, checkbox, var, setter, locate, name):
+        """Enable a module and run its setup; revert the checkbox on failure.
+
+        The locate step logs the failure and pauses the bot; when the bot
+        survives that (e.g. running from source), the module must not stay
+        enabled with nothing located.
+        """
+        setter(True)
+        if not locate():
+            setter(False)
+            var.set(False)
+            checkbox.state(["!selected"])  # type: ignore
+            Console.log(f"{name}: setup failed, disabled")
+            return False
+        return True
 
     def toggleAttack(self):
         self.checkbox_attack.state(  # type: ignore
@@ -343,7 +363,12 @@ class GUIManager:
         else:
             Config.setAttack(True)
             enable_attack()
-            setupAttack()
+            if not setupAttack():
+                Config.setAttack(False)
+                disable_attack()
+                self.option_vars[5].set(False)
+                self.checkbox_attack.state(["!selected"])  # type: ignore
+                Console.log("Attack: setup failed, disabled")
         Console.log(f"Attack: {Config.getAttack()}")
 
     def toggleHeal(self):
@@ -353,8 +378,13 @@ class GUIManager:
         if Config.getHeal():
             Config.setHeal(False)
         else:
-            Config.setHeal(True)
-            GameUI.locateHealthBar()
+            self._tryEnable(
+                self.checkbox_heal,
+                self.option_vars[4],
+                Config.setHeal,
+                GameUI.locateHealthBar,
+                "Heal",
+            )
         Console.log(f"Heal: {Config.getHeal()}")
 
     def toggleWalk(self):
@@ -364,8 +394,13 @@ class GUIManager:
         if Config.getWalk():
             Config.setWalk(False)
         else:
-            Config.setWalk(True)
-            GameUI.locateMap()
+            self._tryEnable(
+                self.checkbox_walk,
+                self.option_vars[1],
+                Config.setWalk,
+                GameUI.locateMap,
+                "Walk",
+            )
         Console.log(f"Walk: {Config.getWalk()}")
 
     def toggleLoot(self):
@@ -375,9 +410,13 @@ class GUIManager:
         if Config.getLoot():
             Config.setLoot(False)
         else:
-            Config.setLoot(True)
-            if not Config.getDrop():
-                GameUI.locateGameWindow()
+            self._tryEnable(
+                self.checkbox_loot,
+                self.option_vars[2],
+                Config.setLoot,
+                lambda: Config.getDrop() or GameUI.locateGameWindow(),
+                "Loot",
+            )
         Console.log(f"Loot: {Config.getLoot()}")
 
     def toggleEat(self):
@@ -387,10 +426,14 @@ class GUIManager:
         if Config.getEat():
             Config.setEat(False)
         else:
-            Config.setEat(True)
-            GameUI.locateStatsWindow()
-            if not Config.getDrop():
-                GameUI.locateDropContainer()
+            self._tryEnable(
+                self.checkbox_eat,
+                self.option_vars[7],
+                Config.setEat,
+                lambda: GameUI.locateStatsWindow()
+                and (Config.getDrop() or GameUI.locateDropContainer()),
+                "Eat",
+            )
         Console.log(f"Eat: {Config.getEat()}")
 
     def toggleDrop(self):
@@ -400,11 +443,14 @@ class GUIManager:
         if Config.getDrop():
             Config.setDrop(False)
         else:
-            Config.setDrop(True)
-            if not Config.getEat():
-                GameUI.locateDropContainer()
-            if not Config.getLoot():
-                GameUI.locateGameWindow()
+            self._tryEnable(
+                self.checkbox_drop,
+                self.option_vars[3],
+                Config.setDrop,
+                lambda: (Config.getEat() or GameUI.locateDropContainer())
+                and (Config.getLoot() or GameUI.locateGameWindow()),
+                "Drop",
+            )
         Console.log(f"Drop: {Config.getDrop()}")
 
     def toggleHaste(self):
@@ -414,8 +460,13 @@ class GUIManager:
         if Config.getHaste():
             Config.setHaste(False)
         else:
-            Config.setHaste(True)
-            GameUI.locateStatsWindow()
+            self._tryEnable(
+                self.checkbox_haste,
+                self.option_vars[10],
+                Config.setHaste,
+                GameUI.locateStatsWindow,
+                "Haste",
+            )
         Console.log(f"Haste: {Config.getHaste()}")
 
     def toggleRing(self):
@@ -425,8 +476,13 @@ class GUIManager:
         if Config.getRing():
             Config.setRing(False)
         else:
-            Config.setRing(True)
-            GameUI.locateRingSlot()
+            self._tryEnable(
+                self.checkbox_ring,
+                self.option_vars[8],
+                Config.setRing,
+                GameUI.locateRingSlot,
+                "Ring",
+            )
         Console.log(f"Ring: {Config.getRing()}")
 
     def toggleUtura(self):
@@ -436,8 +492,13 @@ class GUIManager:
         if Config.getUtura():
             Config.setUtura(False)
         else:
-            Config.setUtura(True)
-            GameUI.locateStatsWindow()
+            self._tryEnable(
+                self.checkbox_utura,
+                self.option_vars[9],
+                Config.setUtura,
+                GameUI.locateStatsWindow,
+                "Utura",
+            )
         Console.log(f"Utura: {Config.getUtura()}")
 
     def toggleStrike(self):
@@ -452,19 +513,19 @@ class GUIManager:
 
     def selectHunt(self, value: StringVar | str) -> None:
         if isinstance(value, StringVar):
-            setHunt(value.get())
-        else:
-            setHunt(value)
+            value = value.get()
+        hunt = value.removeprefix("Waypoints: ")
+        setHunt(hunt)
         self.reload()
-        Console.log(f"Selected hunt: {value}")
+        Console.log(f"Selected hunt: {hunt}")
 
     def selectContainer(self, value: StringVar | str):
         if isinstance(value, StringVar):
-            GameUI.setContainer(value.get())
-        else:
-            GameUI.setContainer(value)
+            value = value.get()
+        container = value.removeprefix("Container: ")
+        GameUI.setContainer(container)
         self.reload()
-        Console.log(f"Selected container: {value}")
+        Console.log(f"Selected container: {container}")
 
     def configure_widgets(self):
         style = ttk.Style(self.rootWindow)

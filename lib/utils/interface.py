@@ -95,9 +95,12 @@ class GameUI:
             else:
                 Console.log("cannot find battle window")
                 Status.exit()
+                return False
+            return True
         except Exception:
             Console.log("cannot find battle window")
             Status.exit()
+            return False
 
     # stats
     @staticmethod
@@ -117,9 +120,12 @@ class GameUI:
             else:
                 Console.log("Cannot find stats window")
                 Status.exit()
+                return False
+            return True
         except Exception:
             Console.log("Cannot find stats window")
             Status.exit()
+            return False
 
     @staticmethod
     def getRingSlot() -> Box:
@@ -138,9 +144,12 @@ class GameUI:
             else:
                 Console.log("Cannot find ring slot")
                 Status.exit()
+                return False
+            return True
         except Exception:
             Console.log("Cannot find ring slot")
             Status.exit()
+            return False
 
     # screen center
     @staticmethod
@@ -191,9 +200,12 @@ class GameUI:
             else:
                 Console.log("Cannot find screen center")
                 Status.exit()
+                return False
+            return True
         except Exception:
             Console.log("Cannot find screen center")
             Status.exit()
+            return False
 
     # containers
     @staticmethod
@@ -232,11 +244,14 @@ class GameUI:
             )
             if _boxes is None:
                 Console.log("Cannot find any container")
+                return False
             else:
                 container_window_list = _boxes
+            return True
         except Exception:
             Console.log("Cannot find any container")
             Status.exit()
+            return False
 
     # health bar
     @staticmethod
@@ -260,9 +275,12 @@ class GameUI:
             else:
                 Console.log("Cannot find health bar")
                 Status.exit()
+                return False
+            return True
         except Exception:
             Console.log("Cannot find health bar")
             Status.exit()
+            return False
 
     # map
     @staticmethod
@@ -285,6 +303,9 @@ class GameUI:
             else:
                 Console.log("Cannot find map")
                 Status.exit()
+                return False
+            return True
         except Exception:
             Console.log("Cannot find map")
             Status.exit()
+            return False
