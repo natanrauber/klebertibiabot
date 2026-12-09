@@ -9,7 +9,6 @@ from lib.config import (
     HASTE_KEY,
     HEAL_KEY,
     RING_KEY,
-    SERVER_OPTIONS,
     STRIKE_KEY,
     UTURA_KEY,
     Config,
@@ -24,6 +23,7 @@ from lib.utils.dir import Dir
 from lib.utils.folder_manager import FolderManager
 from lib.utils.interface import GameUI
 from lib.utils.status import Status
+from lib.utils.window_manager import WindowManager
 
 
 class GUIManager:
@@ -78,87 +78,103 @@ class GUIManager:
         )
         self.checkbox_frame1 = ttk.Frame(self.frame, style="Custom.TFrame")
         self.selected_server = tk.StringVar(self.checkbox_frame1)
-        self.selected_server.set(Config.getServer())
+        self.selected_server.set(f"Server: {Config.getServer()}")
         self.dropdown_server = ttk.OptionMenu(
             self.checkbox_frame1,
             self.selected_server,
-            Config.getServer(),
-            *SERVER_OPTIONS,
+            f"Server: {Config.getServer()}",
+            *Config.getServerList(),
             command=self.selectServer,
         )
-        self.checkbox_walk = ttk.Checkbutton(
+        self.server_monitor_separator = ttk.Frame(
+            self.checkbox_frame1, height=10, width=8, style="Custom.TFrame"
+        )
+        self.selected_monitor = tk.StringVar(self.checkbox_frame1)
+        self.selected_monitor.set(f"Monitor: {Config.getMonitor()}")
+        self.dropdown_monitor = ttk.OptionMenu(
             self.checkbox_frame1,
+            self.selected_monitor,
+            f"Monitor: {Config.getMonitor()}",
+            *Config.getMonitorList(),
+            command=self.selectMonitor,
+        )
+        self.checkbox_separator2 = ttk.Frame(
+            self.frame, height=10, width=10, style="Custom.TFrame"
+        )
+        self.checkbox_frame2 = ttk.Frame(self.frame, style="Custom.TFrame")
+        self.checkbox_walk = ttk.Checkbutton(
+            self.checkbox_frame2,
             text="Walk",
             variable=self.option_vars[1],
             style="Custom.TCheckbutton",
             command=self.toggleWalk,
         )
         self.checkbox_loot = ttk.Checkbutton(
-            self.checkbox_frame1,
+            self.checkbox_frame2,
             text="Loot",
             variable=self.option_vars[2],
             style="Custom.TCheckbutton",
             command=self.toggleLoot,
         )
         self.checkbox_drop = ttk.Checkbutton(
-            self.checkbox_frame1,
+            self.checkbox_frame2,
             text="Drop",
             variable=self.option_vars[3],
             style="Custom.TCheckbutton",
             command=self.toggleDrop,
         )
-        self.checkbox_separator2 = ttk.Frame(
+        self.checkbox_separator3 = ttk.Frame(
             self.frame, height=10, width=10, style="Custom.TFrame"
         )
-        self.checkbox_frame2 = ttk.Frame(self.frame, style="Custom.TFrame")
+        self.checkbox_frame3 = ttk.Frame(self.frame, style="Custom.TFrame")
         self.checkbox_heal = ttk.Checkbutton(
-            self.checkbox_frame2,
+            self.checkbox_frame3,
             text=f"Heal [{HEAL_KEY.name.upper()}]",  # type: ignore
             variable=self.option_vars[4],
             style="Custom.TCheckbutton",
             command=self.toggleHeal,
         )
         self.checkbox_attack = ttk.Checkbutton(
-            self.checkbox_frame2,
+            self.checkbox_frame3,
             text="Attack",
             variable=self.option_vars[5],
             style="Custom.TCheckbutton",
             command=self.toggleAttack,
         )
         self.checkbox_strike = ttk.Checkbutton(
-            self.checkbox_frame2,
+            self.checkbox_frame3,
             text=f"Strike [{STRIKE_KEY.name.upper()}]",  # type: ignore
             variable=self.option_vars[6],
             style="Custom.TCheckbutton",
             command=self.toggleStrike,
         )
-        self.checkbox_separator3 = ttk.Frame(
+        self.checkbox_separator4 = ttk.Frame(
             self.frame, height=10, width=10, style="Custom.TFrame"
         )
-        self.checkbox_frame3 = ttk.Frame(self.frame, style="Custom.TFrame")
+        self.checkbox_frame4 = ttk.Frame(self.frame, style="Custom.TFrame")
         self.checkbox_eat = ttk.Checkbutton(
-            self.checkbox_frame3,
+            self.checkbox_frame4,
             text=f"Eat [{FOOD_KEY.name.upper()}]",  # type: ignore
             variable=self.option_vars[7],
             style="Custom.TCheckbutton",
             command=self.toggleEat,
         )
         self.checkbox_ring = ttk.Checkbutton(
-            self.checkbox_frame3,
+            self.checkbox_frame4,
             text=f"Ring [{RING_KEY.name.upper()}]",  # type: ignore
             variable=self.option_vars[8],
             style="Custom.TCheckbutton",
             command=self.toggleRing,
         )
         self.checkbox_utura = ttk.Checkbutton(
-            self.checkbox_frame3,
+            self.checkbox_frame4,
             text=f"Utura [{UTURA_KEY.name.upper()}]",  # type: ignore
             variable=self.option_vars[9],
             style="Custom.TCheckbutton",
             command=self.toggleUtura,
         )
         self.checkbox_haste = ttk.Checkbutton(
-            self.checkbox_frame3,
+            self.checkbox_frame4,
             text=f"Haste [{HASTE_KEY.name.upper()}]",  # type: ignore
             variable=self.option_vars[10],
             style="Custom.TCheckbutton",
@@ -167,8 +183,8 @@ class GUIManager:
 
         # dropdowns
         self.selected_hunt = tk.StringVar(self.frame)
-        self.selected_hunt.set(getHuntList()[1])
-        self.selectHunt(value=getHuntList()[1])
+        self.selected_hunt.set(f"Waypoints: {getHuntList()[1]}")
+        self.selectHunt(value=f"Waypoints: {getHuntList()[1]}")
         self.dropdown_separator1 = ttk.Frame(
             self.frame, height=10, width=10, style="Custom.TFrame"
         )
@@ -176,11 +192,14 @@ class GUIManager:
         self.dropdown_hunt = ttk.OptionMenu(
             self.dropdown_frame,
             self.selected_hunt,
-            *getHuntList(),
+            f"Waypoints: {getHuntList()[1]}",
+            *[f"Waypoints: {h}" for h in getHuntList()],
             command=self.selectHunt,
         )
         self.selected_container = tk.StringVar(self.frame)
-        self.selected_container.set(GameUI.getContainerList()[1])
+        self.selected_container.set(
+            f"Container: {GameUI.getContainerList()[1]}"
+        )
         GameUI.setContainer(GameUI.getContainerList()[1])
         self.dropdown_separator2 = ttk.Frame(
             self.dropdown_frame, height=10, width=8, style="Custom.TFrame"
@@ -188,7 +207,8 @@ class GUIManager:
         self.dropdown_container = ttk.OptionMenu(
             self.dropdown_frame,
             self.selected_container,
-            *GameUI.getContainerList(),
+            f"Container: {GameUI.getContainerList()[1]}",
+            *[f"Container: {c}" for c in GameUI.getContainerList()],
             command=self.selectContainer,
         )
 
@@ -235,20 +255,63 @@ class GUIManager:
         Console.log("Reloading...")
         FolderManager.clear_folder(Dir.SESSION)
         Config.logScreenInfo()
-        if Config.getAttack():
-            setupAttack()
-        if Config.getHeal():
-            GameUI.locateHealthBar()
-        if Config.getWalk():
-            GameUI.locateMap()
-        if Config.getLoot() or Config.getDrop():
-            GameUI.locateGameWindow()
-        if Config.getEat() or Config.getDrop():
-            GameUI.locateDropContainer()
-        if Config.anyStat():
-            GameUI.locateStatsWindow()
-        if Config.getRing():
-            GameUI.locateRingSlot()
+        # A failed locate logs the error and returns False; the bot stays
+        # open and the affected module is switched off instead of the bot
+        # closing itself.
+        if Config.getAttack() and not setupAttack():
+            disable_attack()
+            self._revertModule(
+                self.checkbox_attack, self.option_vars[5], Config.setAttack,
+                "Attack",
+            )
+        if Config.getHeal() and not GameUI.locateHealthBar():
+            self._revertModule(
+                self.checkbox_heal, self.option_vars[4], Config.setHeal, "Heal"
+            )
+        if Config.getWalk() and not GameUI.locateMap():
+            self._revertModule(
+                self.checkbox_walk, self.option_vars[1], Config.setWalk, "Walk"
+            )
+        if (Config.getLoot() or Config.getDrop()) and not GameUI.locateGameWindow():
+            if Config.getLoot():
+                self._revertModule(
+                    self.checkbox_loot, self.option_vars[2], Config.setLoot,
+                    "Loot",
+                )
+            if Config.getDrop():
+                self._revertModule(
+                    self.checkbox_drop, self.option_vars[3], Config.setDrop,
+                    "Drop",
+                )
+        if (Config.getEat() or Config.getDrop()) and not GameUI.locateDropContainer():
+            if Config.getEat():
+                self._revertModule(
+                    self.checkbox_eat, self.option_vars[7], Config.setEat, "Eat"
+                )
+            if Config.getDrop():
+                self._revertModule(
+                    self.checkbox_drop, self.option_vars[3], Config.setDrop,
+                    "Drop",
+                )
+        if Config.anyStat() and not GameUI.locateStatsWindow():
+            if Config.getEat():
+                self._revertModule(
+                    self.checkbox_eat, self.option_vars[7], Config.setEat, "Eat"
+                )
+            if Config.getHaste():
+                self._revertModule(
+                    self.checkbox_haste, self.option_vars[10], Config.setHaste,
+                    "Haste",
+                )
+            if Config.getUtura():
+                self._revertModule(
+                    self.checkbox_utura, self.option_vars[9], Config.setUtura,
+                    "Utura",
+                )
+        if Config.getRing() and not GameUI.locateRingSlot():
+            self._revertModule(
+                self.checkbox_ring, self.option_vars[8], Config.setRing, "Ring"
+            )
 
         Console.log("Reload complete")
 
@@ -257,6 +320,7 @@ class GUIManager:
             new_server = value.get()
         else:
             new_server = value
+        new_server = new_server.removeprefix("Server: ")
         if new_server == Config.getServer():
             return
         if not Status.is_paused():
@@ -270,8 +334,25 @@ class GUIManager:
         self.resetModuleCheckboxes()
         self.resetHuntAndContainer()
         setup()
+        # setup() minimizes every window (Win+M) and then brings them back;
+        # make sure the Tibia client and the bot itself are restored before
+        # reload() re-locates the modules.
+        WindowManager.activate("Tibia -")
+        WindowManager.activate(uid)
         self.reload()
         Console.log(f"Server: {Config.getServer()}")
+
+    def selectMonitor(self, value: StringVar | str):
+        if isinstance(value, StringVar):
+            label = value.get()
+        else:
+            label = value
+        new_monitor = int(label.removeprefix("Monitor: "))
+        if new_monitor == Config.getMonitor():
+            return
+        Config.setMonitor(new_monitor)
+        self.reload()
+        Console.log(f"Monitor: {Config.getMonitor()}")
 
     def resetModuleCheckboxes(self):
         for var in self.option_vars:
@@ -292,11 +373,30 @@ class GUIManager:
 
     def resetHuntAndContainer(self):
         default_hunt = getHuntList()[1]
-        self.selected_hunt.set(default_hunt)
+        self.selected_hunt.set(f"Waypoints: {default_hunt}")
         setHunt(default_hunt)
         default_container = GameUI.getContainerList()[1]
-        self.selected_container.set(default_container)
+        self.selected_container.set(f"Container: {default_container}")
         GameUI.setContainer(default_container)
+
+    def _tryEnable(self, checkbox, var, setter, locate, name):
+        """Enable a module and run its setup; revert the checkbox on failure.
+
+        The locate step logs the failure and returns False; the bot stays
+        open and the module must not stay enabled with nothing located.
+        """
+        setter(True)
+        if not locate():
+            self._revertModule(checkbox, var, setter, name)
+            return False
+        return True
+
+    def _revertModule(self, checkbox, var, setter, name):
+        """Disable a module whose setup failed; the bot stays open."""
+        setter(False)
+        var.set(False)
+        checkbox.state(["!selected"])  # type: ignore
+        Console.log(f"{name}: setup failed, disabled")
 
     def toggleAttack(self):
         self.checkbox_attack.state(  # type: ignore
@@ -309,7 +409,12 @@ class GUIManager:
         else:
             Config.setAttack(True)
             enable_attack()
-            setupAttack()
+            if not setupAttack():
+                Config.setAttack(False)
+                disable_attack()
+                self.option_vars[5].set(False)
+                self.checkbox_attack.state(["!selected"])  # type: ignore
+                Console.log("Attack: setup failed, disabled")
         Console.log(f"Attack: {Config.getAttack()}")
 
     def toggleHeal(self):
@@ -319,8 +424,13 @@ class GUIManager:
         if Config.getHeal():
             Config.setHeal(False)
         else:
-            Config.setHeal(True)
-            GameUI.locateHealthBar()
+            self._tryEnable(
+                self.checkbox_heal,
+                self.option_vars[4],
+                Config.setHeal,
+                GameUI.locateHealthBar,
+                "Heal",
+            )
         Console.log(f"Heal: {Config.getHeal()}")
 
     def toggleWalk(self):
@@ -330,8 +440,13 @@ class GUIManager:
         if Config.getWalk():
             Config.setWalk(False)
         else:
-            Config.setWalk(True)
-            GameUI.locateMap()
+            self._tryEnable(
+                self.checkbox_walk,
+                self.option_vars[1],
+                Config.setWalk,
+                GameUI.locateMap,
+                "Walk",
+            )
         Console.log(f"Walk: {Config.getWalk()}")
 
     def toggleLoot(self):
@@ -341,9 +456,13 @@ class GUIManager:
         if Config.getLoot():
             Config.setLoot(False)
         else:
-            Config.setLoot(True)
-            if not Config.getDrop():
-                GameUI.locateGameWindow()
+            self._tryEnable(
+                self.checkbox_loot,
+                self.option_vars[2],
+                Config.setLoot,
+                lambda: Config.getDrop() or GameUI.locateGameWindow(),
+                "Loot",
+            )
         Console.log(f"Loot: {Config.getLoot()}")
 
     def toggleEat(self):
@@ -353,10 +472,14 @@ class GUIManager:
         if Config.getEat():
             Config.setEat(False)
         else:
-            Config.setEat(True)
-            GameUI.locateStatsWindow()
-            if not Config.getDrop():
-                GameUI.locateDropContainer()
+            self._tryEnable(
+                self.checkbox_eat,
+                self.option_vars[7],
+                Config.setEat,
+                lambda: GameUI.locateStatsWindow()
+                and (Config.getDrop() or GameUI.locateDropContainer()),
+                "Eat",
+            )
         Console.log(f"Eat: {Config.getEat()}")
 
     def toggleDrop(self):
@@ -366,11 +489,14 @@ class GUIManager:
         if Config.getDrop():
             Config.setDrop(False)
         else:
-            Config.setDrop(True)
-            if not Config.getEat():
-                GameUI.locateDropContainer()
-            if not Config.getLoot():
-                GameUI.locateGameWindow()
+            self._tryEnable(
+                self.checkbox_drop,
+                self.option_vars[3],
+                Config.setDrop,
+                lambda: (Config.getEat() or GameUI.locateDropContainer())
+                and (Config.getLoot() or GameUI.locateGameWindow()),
+                "Drop",
+            )
         Console.log(f"Drop: {Config.getDrop()}")
 
     def toggleHaste(self):
@@ -380,8 +506,13 @@ class GUIManager:
         if Config.getHaste():
             Config.setHaste(False)
         else:
-            Config.setHaste(True)
-            GameUI.locateStatsWindow()
+            self._tryEnable(
+                self.checkbox_haste,
+                self.option_vars[10],
+                Config.setHaste,
+                GameUI.locateStatsWindow,
+                "Haste",
+            )
         Console.log(f"Haste: {Config.getHaste()}")
 
     def toggleRing(self):
@@ -391,8 +522,13 @@ class GUIManager:
         if Config.getRing():
             Config.setRing(False)
         else:
-            Config.setRing(True)
-            GameUI.locateRingSlot()
+            self._tryEnable(
+                self.checkbox_ring,
+                self.option_vars[8],
+                Config.setRing,
+                GameUI.locateRingSlot,
+                "Ring",
+            )
         Console.log(f"Ring: {Config.getRing()}")
 
     def toggleUtura(self):
@@ -402,8 +538,13 @@ class GUIManager:
         if Config.getUtura():
             Config.setUtura(False)
         else:
-            Config.setUtura(True)
-            GameUI.locateStatsWindow()
+            self._tryEnable(
+                self.checkbox_utura,
+                self.option_vars[9],
+                Config.setUtura,
+                GameUI.locateStatsWindow,
+                "Utura",
+            )
         Console.log(f"Utura: {Config.getUtura()}")
 
     def toggleStrike(self):
@@ -418,19 +559,19 @@ class GUIManager:
 
     def selectHunt(self, value: StringVar | str) -> None:
         if isinstance(value, StringVar):
-            setHunt(value.get())
-        else:
-            setHunt(value)
+            value = value.get()
+        hunt = value.removeprefix("Waypoints: ")
+        setHunt(hunt)
         self.reload()
-        Console.log(f"Selected hunt: {value}")
+        Console.log(f"Selected hunt: {hunt}")
 
     def selectContainer(self, value: StringVar | str):
         if isinstance(value, StringVar):
-            GameUI.setContainer(value.get())
-        else:
-            GameUI.setContainer(value)
+            value = value.get()
+        container = value.removeprefix("Container: ")
+        GameUI.setContainer(container)
         self.reload()
-        Console.log(f"Selected container: {value}")
+        Console.log(f"Selected container: {container}")
 
     def configure_widgets(self):
         style = ttk.Style(self.rootWindow)
@@ -477,7 +618,7 @@ class GUIManager:
         )
 
         self.rootWindow.title(uid)
-        self.rootWindow.geometry("382x352")
+        self.rootWindow.geometry("382x388")
         self.rootWindow.configure(bg="#f9f9f9")
         self.rootWindow.resizable(False, False)
         self.frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
@@ -493,17 +634,23 @@ class GUIManager:
         # checkboxes
         self.checkbox_separator1.pack()
         self.checkbox_frame1.pack(fill=tk.BOTH, expand=True)
-        self.dropdown_server.pack(side=tk.LEFT, padx=(0, 10))
+        self.dropdown_server.configure(width=24)
+        self.dropdown_server.pack(side=tk.LEFT)
+        self.server_monitor_separator.pack(side=tk.LEFT)
+        self.dropdown_monitor.configure(width=24)
+        self.dropdown_monitor.pack(side=tk.LEFT)
+        self.checkbox_separator2.pack()
+        self.checkbox_frame2.pack(fill=tk.BOTH, expand=True)
         self.checkbox_walk.pack(side=tk.LEFT, padx=(0, 10))
         self.checkbox_loot.pack(side=tk.LEFT, padx=(0, 10))
         self.checkbox_drop.pack(side=tk.LEFT, padx=(0, 0))
-        self.checkbox_separator2.pack()
-        self.checkbox_frame2.pack(fill=tk.BOTH, expand=True)
+        self.checkbox_separator3.pack()
+        self.checkbox_frame3.pack(fill=tk.BOTH, expand=True)
         self.checkbox_heal.pack(side=tk.LEFT, padx=(0, 10))
         self.checkbox_attack.pack(side=tk.LEFT, padx=(0, 10))
         self.checkbox_strike.pack(side=tk.LEFT, padx=(0, 10))
-        self.checkbox_separator3.pack()
-        self.checkbox_frame3.pack(fill=tk.BOTH, expand=True)
+        self.checkbox_separator4.pack()
+        self.checkbox_frame4.pack(fill=tk.BOTH, expand=True)
         self.checkbox_eat.pack(side=tk.LEFT, padx=(0, 10))
         self.checkbox_ring.pack(side=tk.LEFT, padx=(0, 10))
         self.checkbox_utura.pack(side=tk.LEFT, padx=(0, 10))
