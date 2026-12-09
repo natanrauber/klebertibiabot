@@ -97,6 +97,14 @@ class Config:
         return int((get_monitors()[Config.getMonitor()].height))
 
     @staticmethod
+    def getMonitorX() -> int:
+        return int((get_monitors()[Config.getMonitor()].x))
+
+    @staticmethod
+    def getMonitorY() -> int:
+        return int((get_monitors()[Config.getMonitor()].y))
+
+    @staticmethod
     def getVisibleTaskbar() -> bool:
         global visible_taskbar
         return visible_taskbar
@@ -105,10 +113,13 @@ class Config:
     def logScreenInfo():
         width: int = Config.getMonitorWidth()
         height: int = Config.getMonitorHeight()
+        x: int = Config.getMonitorX()
+        y: int = Config.getMonitorY()
         taskbar: str = "visible" if Config.getVisibleTaskbar() else "hidden"
         Console.log("--------------------")
         Console.log(f"Selected monitor: {Config.getMonitor()}")
         Console.log(f"Screen size: {width}x{height}")
+        Console.log(f"Monitor position: {x},{y}")
         Console.log(f"Taskbar: {taskbar}")
         Console.log("--------------------")
 
