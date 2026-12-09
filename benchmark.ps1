@@ -1,6 +1,3 @@
-# Set error action preference to stop on errors
-$ErrorActionPreference = "Stop"
-
 # Run the KleberTibiaBot image locator benchmark (benchmark.py).
 # This script clones the benchmark branch to a temporary folder, installs
 # dependencies, runs benchmark.py and deletes the temporary folder afterwards.
@@ -18,6 +15,9 @@ $ErrorActionPreference = "Stop"
 # Or save it and run it as a file with parameters:
 #   .\benchmark.ps1 -Server Pagodera -Iterations 10 -Monitor 0 -Output results.json
 
+# NOTE: param() must be the first statement in the script (only comments may
+# precede it). Anything executable before it, such as setting
+# $ErrorActionPreference, makes PowerShell reject the param block.
 param(
     [string]$BranchOrTag = "feature/performance-benchmark",
     [ValidateSet("Tibia.com", "Pagodera")]
@@ -26,6 +26,9 @@ param(
     [int]$Monitor = 0,
     [string]$Output = ""
 )
+
+# Set error action preference to stop on errors
+$ErrorActionPreference = "Stop"
 
 # Remember where the script was started from, so an output file can be
 # copied there before the temporary folder is deleted
