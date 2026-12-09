@@ -7,6 +7,7 @@ from pyscreeze import Box
 from lib.config import ATTACK_KEY, STOP_ALL_ACTIONS_KEY
 from lib.modules.loot import setHasLoot
 from lib.utils.console import Console
+from lib.utils.image_locator import ImageLocator
 from lib.utils.interface import GameUI
 from lib.utils.keyboard import Keyboard
 from lib.utils.status import Status
@@ -67,17 +68,23 @@ def hasTarget():
 
 
 def isAttacking():
-    for i in range(2):
+    for _ in range(2):
         if (datetime.now() - _attack_start_time).seconds > 20:
             Keyboard.press(STOP_ALL_ACTIONS_KEY)
             return False
-        for i in range(int(GameUI.getBattleWindow().height / 20)):
-            _pixel = pyautogui.pixel(
-                int(GameUI.getBattleWindow().left + 22),
-                int(GameUI.getBattleWindow().top + (i * 20)),
+        # One screenshot for all row reads in this pass (was one screenshot
+        # per pixel via pyautogui.pixel).
+        frame = ImageLocator.screenshot_rgb()
+        battle = GameUI.getBattleWindow()
+        for i in range(int(battle.height / 20)):
+            _pixel = ImageLocator.pixel_at(
+                frame,
+                int(battle.left + 22),
+                int(battle.top + (i * 20)),
             )
-            _is_attacking = _pixel[0] > 250
-            if _is_attacking:
+            if _pixel is None:
+                continue
+            if _pixel[0] > 250:
                 return True
         time.sleep(0.05)
     return False
