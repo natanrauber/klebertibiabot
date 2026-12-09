@@ -12,23 +12,24 @@
 # Run it on Pagodera instead (replace the default server before running):
 #   (irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/feature/performance-benchmark/benchmark.ps1) -replace '"Tibia.com"','"Pagodera"' | iex
 #
-# Or save it and run it as a file with parameters:
-#   .\benchmark.ps1 -Server Pagodera -Iterations 10 -Monitor 0 -Output results.json
-
-# NOTE: param() must be the first statement in the script (only comments may
-# precede it). Anything executable before it, such as setting
-# $ErrorActionPreference, makes PowerShell reject the param block.
-param(
-    [string]$BranchOrTag = "feature/performance-benchmark",
-    [ValidateSet("Tibia.com", "Pagodera")]
-    [string]$Server = "Tibia.com",
-    [int]$Iterations = 10,
-    [int]$Monitor = 0,
-    [string]$Output = ""
-)
+# Or save it, edit the settings below, and run it as a file:
+#   .\benchmark.ps1
 
 # Set error action preference to stop on errors
 $ErrorActionPreference = "Stop"
+
+# --- Settings ---
+# Edit these values to change the run. When using iex, override the server
+# with -replace (see the Pagodera one-liner above).
+$BranchOrTag = "feature/performance-benchmark"
+$Server = "Tibia.com"
+$Iterations = 10
+$Monitor = 0
+$Output = ""
+
+if ($Server -ne "Tibia.com" -and $Server -ne "Pagodera") {
+    throw "Server must be 'Tibia.com' or 'Pagodera' (got '$Server')."
+}
 
 # Remember where the script was started from, so an output file can be
 # copied there before the temporary folder is deleted

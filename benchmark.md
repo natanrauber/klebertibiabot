@@ -41,16 +41,15 @@ Pagodera:
 (irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/feature/performance-benchmark/benchmark.ps1) -replace '"Tibia.com"','"Pagodera"' | iex
 ```
 
-Or save `benchmark.ps1` and run it as a file with parameters:
+Or save `benchmark.ps1`, edit the settings at the top of the script
+(`$Server`, `$Iterations`, `$Monitor`, `$Output`), and run it as a file:
 
 ```powershell
-.\benchmark.ps1 -Server Pagodera -Iterations 10 -Monitor 0 -Output results.json
+.\benchmark.ps1
 ```
 
-Parameters: `-Branch` (default `feature/performance-benchmark`),
-`-Server` (`Tibia.com` or `Pagodera`, default `Tibia.com`), `-Iterations`
-(default 10), `-Monitor` (default 0), `-Output` (optional JSON file name;
-the file is copied to the directory the script was started from).
+The settings are plain variables at the top of the script (like `run1.ps1`),
+not parameters, so the script also works when piped to `iex`.
 
 From a local clone, run `benchmark.py` directly:
 
