@@ -95,10 +95,12 @@ The cheap flag reads (`hasLoot`, `walkOnCooldown`, `isAttackEnabled`) are
 internal bookkeeping, not screen reads, so they are not timed.
 
 Run it on Pagodera with `benchmark.ps1` (set `$Play = $true` in the script,
-or use the one-liner):
+or use the one-liner). Use `.Replace()` (literal text), not `-replace`,
+because `-replace` treats `$` as a regex anchor and would never match
+`$Play = $false`:
 
 ```powershell
-(irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/feature/benchmark-play-mode/benchmark.ps1) -replace '"Tibia.com"','"Pagodera"' -replace '\$Play = \$false','\$Play = \$true' | iex
+(irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/feature/benchmark-play-mode/benchmark.ps1).Replace('"Tibia.com"','"Pagodera"').Replace('$Play = $false','$Play = $true') | iex
 ```
 
 From a local clone:

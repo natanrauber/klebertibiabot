@@ -12,8 +12,10 @@
 # Run it on Pagodera instead (replace the default server before running):
 #   (irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/feature/benchmark-play-mode/benchmark.ps1) -replace '"Tibia.com"','"Pagodera"' | iex
 #
-# Run the playable decision-loop benchmark instead (bot plays for 60s):
-#   (irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/feature/benchmark-play-mode/benchmark.ps1) -replace '"Tibia.com"','"Pagodera"' -replace '\$Play = \$false','\$Play = \$true' | iex
+# Run the playable decision-loop benchmark instead (bot plays for 60s).
+# Note: use .Replace() (literal text), not -replace, because -replace treats
+# $ as a regex anchor and would never match '$Play = $false':
+#   (irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/feature/benchmark-play-mode/benchmark.ps1).Replace('"Tibia.com"','"Pagodera"').Replace('$Play = $false','$Play = $true') | iex
 #
 # Or save it, edit the settings below, and run it as a file:
 #   .\benchmark.ps1
