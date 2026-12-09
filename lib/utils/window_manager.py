@@ -32,13 +32,19 @@ class WindowManager:
     @staticmethod
     def activate(name: str) -> bool:
         # AppActivate alone cannot restore windows minimized with Win+M
-        # (Show Desktop), so a server switch left every window minimized:
-        # restore the window first, then bring it to the front. A window
-        # that is not open must not abort the caller: setup() activates
-        # several windows in a row.
-        hwnd = _find_window(name)
-        if hwnd is not None and win32gui.IsIconic(hwnd):
-            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        # (Show Desktop): restore the window first, then bring it to the
+        # front. Never raise: setup() activates several windows in a row,
+        # and a failure in one must not abort the rest or close the bot.
+        try:
+            hwnd = _find_window(name)
+        except Exception:  # noqa: BLE001 - fall back to AppActivate alone
+            hwnd = None
+        if hwnd is not None:
+            try:
+                if win32gui.IsIconic(hwnd):
+                    win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+            except Exception:  # noqa: BLE001 - focus may still work
+                pass
         try:
             if wsh.AppActivate(name):
                 return True

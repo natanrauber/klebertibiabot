@@ -255,20 +255,63 @@ class GUIManager:
         Console.log("Reloading...")
         FolderManager.clear_folder(Dir.SESSION)
         Config.logScreenInfo()
-        if Config.getAttack():
-            setupAttack()
-        if Config.getHeal():
-            GameUI.locateHealthBar()
-        if Config.getWalk():
-            GameUI.locateMap()
-        if Config.getLoot() or Config.getDrop():
-            GameUI.locateGameWindow()
-        if Config.getEat() or Config.getDrop():
-            GameUI.locateDropContainer()
-        if Config.anyStat():
-            GameUI.locateStatsWindow()
-        if Config.getRing():
-            GameUI.locateRingSlot()
+        # A failed locate logs the error and returns False; the bot stays
+        # open and the affected module is switched off instead of the bot
+        # closing itself.
+        if Config.getAttack() and not setupAttack():
+            disable_attack()
+            self._revertModule(
+                self.checkbox_attack, self.option_vars[5], Config.setAttack,
+                "Attack",
+            )
+        if Config.getHeal() and not GameUI.locateHealthBar():
+            self._revertModule(
+                self.checkbox_heal, self.option_vars[4], Config.setHeal, "Heal"
+            )
+        if Config.getWalk() and not GameUI.locateMap():
+            self._revertModule(
+                self.checkbox_walk, self.option_vars[1], Config.setWalk, "Walk"
+            )
+        if (Config.getLoot() or Config.getDrop()) and not GameUI.locateGameWindow():
+            if Config.getLoot():
+                self._revertModule(
+                    self.checkbox_loot, self.option_vars[2], Config.setLoot,
+                    "Loot",
+                )
+            if Config.getDrop():
+                self._revertModule(
+                    self.checkbox_drop, self.option_vars[3], Config.setDrop,
+                    "Drop",
+                )
+        if (Config.getEat() or Config.getDrop()) and not GameUI.locateDropContainer():
+            if Config.getEat():
+                self._revertModule(
+                    self.checkbox_eat, self.option_vars[7], Config.setEat, "Eat"
+                )
+            if Config.getDrop():
+                self._revertModule(
+                    self.checkbox_drop, self.option_vars[3], Config.setDrop,
+                    "Drop",
+                )
+        if Config.anyStat() and not GameUI.locateStatsWindow():
+            if Config.getEat():
+                self._revertModule(
+                    self.checkbox_eat, self.option_vars[7], Config.setEat, "Eat"
+                )
+            if Config.getHaste():
+                self._revertModule(
+                    self.checkbox_haste, self.option_vars[10], Config.setHaste,
+                    "Haste",
+                )
+            if Config.getUtura():
+                self._revertModule(
+                    self.checkbox_utura, self.option_vars[9], Config.setUtura,
+                    "Utura",
+                )
+        if Config.getRing() and not GameUI.locateRingSlot():
+            self._revertModule(
+                self.checkbox_ring, self.option_vars[8], Config.setRing, "Ring"
+            )
 
         Console.log("Reload complete")
 
@@ -339,18 +382,21 @@ class GUIManager:
     def _tryEnable(self, checkbox, var, setter, locate, name):
         """Enable a module and run its setup; revert the checkbox on failure.
 
-        The locate step logs the failure and pauses the bot; when the bot
-        survives that (e.g. running from source), the module must not stay
-        enabled with nothing located.
+        The locate step logs the failure and returns False; the bot stays
+        open and the module must not stay enabled with nothing located.
         """
         setter(True)
         if not locate():
-            setter(False)
-            var.set(False)
-            checkbox.state(["!selected"])  # type: ignore
-            Console.log(f"{name}: setup failed, disabled")
+            self._revertModule(checkbox, var, setter, name)
             return False
         return True
+
+    def _revertModule(self, checkbox, var, setter, name):
+        """Disable a module whose setup failed; the bot stays open."""
+        setter(False)
+        var.set(False)
+        checkbox.state(["!selected"])  # type: ignore
+        Console.log(f"{name}: setup failed, disabled")
 
     def toggleAttack(self):
         self.checkbox_attack.state(  # type: ignore

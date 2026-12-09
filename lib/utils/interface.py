@@ -6,7 +6,6 @@ from lib.config import Config
 from lib.utils.console import Console
 from lib.utils.dir import Dir
 from lib.utils.image_locator import ImageLocator
-from lib.utils.status import Status
 
 # battle (resolved at call time: the image folder follows the selected server)
 def _battle_window_header() -> str:
@@ -94,12 +93,10 @@ class GameUI:
                 battle_window = _box
             else:
                 Console.log("cannot find battle window")
-                Status.exit()
                 return False
             return True
         except Exception:
             Console.log("cannot find battle window")
-            Status.exit()
             return False
 
     # stats
@@ -119,12 +116,10 @@ class GameUI:
                 ImageLocator.screenshot(screenshot_path, region=stats_window)
             else:
                 Console.log("Cannot find stats window")
-                Status.exit()
                 return False
             return True
         except Exception:
             Console.log("Cannot find stats window")
-            Status.exit()
             return False
 
     @staticmethod
@@ -143,12 +138,10 @@ class GameUI:
                 ImageLocator.screenshot(screenshot_path, region=ring_slot)
             else:
                 Console.log("Cannot find ring slot")
-                Status.exit()
                 return False
             return True
         except Exception:
             Console.log("Cannot find ring slot")
-            Status.exit()
             return False
 
     # screen center
@@ -199,12 +192,10 @@ class GameUI:
                 )
             else:
                 Console.log("Cannot find screen center")
-                Status.exit()
                 return False
             return True
         except Exception:
             Console.log("Cannot find screen center")
-            Status.exit()
             return False
 
     # containers
@@ -250,7 +241,6 @@ class GameUI:
             return True
         except Exception:
             Console.log("Cannot find any container")
-            Status.exit()
             return False
 
     # health bar
@@ -274,12 +264,10 @@ class GameUI:
                 ImageLocator.screenshot(screenshot_path, region=health_bar)
             else:
                 Console.log("Cannot find health bar")
-                Status.exit()
                 return False
             return True
         except Exception:
             Console.log("Cannot find health bar")
-            Status.exit()
             return False
 
     # map
@@ -302,10 +290,8 @@ class GameUI:
                 )
             else:
                 Console.log("Cannot find map")
-                Status.exit()
                 return False
             return True
         except Exception:
             Console.log("Cannot find map")
-            Status.exit()
             return False
