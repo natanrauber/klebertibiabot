@@ -1,0 +1,81 @@
+# Set error action preference to stop on errors
+$ErrorActionPreference = "Stop"
+
+# Run the KleberTibiaBot image locator benchmark (benchmark.py).
+# This script clones the benchmark branch to a temporary folder, installs
+# dependencies, runs benchmark.py and deletes the temporary folder afterwards.
+# It mirrors run1.ps1, so it works the same way: no local clone needed.
+# The Tibia client must be open and logged in on the selected server,
+# otherwise the locates find nothing and the timings are only the
+# screenshot-plus-match cost. See benchmark.md for details.
+#
+# Run it from anywhere (defaults: Tibia.com, 10 iterations, monitor 0):
+#   (irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/feature/performance-benchmark/benchmark.ps1) | iex
+#
+# Run it on Pagodera instead (replace the default server before running):
+#   (irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/feature/performance-benchmark/benchmark.ps1) -replace '"Tibia.com"','"Pagodera"' | iex
+#
+# Or save it and run it as a file with parameters:
+#   .\benchmark.ps1 -Server Pagodera -Iterations 10 -Monitor 0 -Output results.json
+
+param(
+    [string]$BranchOrTag = "feature/performance-benchmark",
+    [ValidateSet("Tibia.com", "Pagodera")]
+    [string]$Server = "Tibia.com",
+    [int]$Iterations = 10,
+    [int]$Monitor = 0,
+    [string]$Output = ""
+)
+
+# Remember where the script was started from, so an output file can be
+# copied there before the temporary folder is deleted
+$OriginalLocation = Get-Location
+
+# Define the GitHub repository URL
+$GitHubRepoURL = "https://github.com/natanrauber/klebertibiabot"
+
+# Define the temporary folder path
+$TempFolder = "$env:TEMP\kleber-bench"
+
+# Remove the temporary folder if it already exists
+if (Test-Path $TempFolder) {
+    Remove-Item -Path $TempFolder -Recurse -Force
+}
+
+# Download the contents of the GitHub repository to the temporary folder
+git clone --single-branch --branch $BranchOrTag $GitHubRepoURL $TempFolder
+
+# Change directory to the temporary folder
+Set-Location $TempFolder
+
+# Run update pip
+python -m pip install --upgrade pip
+
+# Run install dependencies
+python -m pip install -r .\requirements.txt
+
+# Build the benchmark arguments
+$BenchmarkArgs = @(
+    ".\benchmark.py",
+    "--iterations", $Iterations,
+    "--server", $Server,
+    "--monitor", $Monitor
+)
+if ($Output -ne "") {
+    $BenchmarkArgs += @("--output", $Output)
+}
+
+# Run the benchmark
+python @BenchmarkArgs
+
+# If an output file was requested, copy it to the directory the script was
+# started from before the temporary folder is deleted
+if ($Output -ne "") {
+    Copy-Item -Path (Join-Path $TempFolder $Output) -Destination (Join-Path $OriginalLocation.Path $Output) -Force
+}
+
+# Change directory back to the original directory
+Set-Location $OriginalLocation.Path
+
+# Remove the temporary folder and its contents
+Remove-Item -Path $TempFolder -Recurse -Force
