@@ -47,6 +47,8 @@ from lib.utils.interface import GameUI
 # SetWindowDisplayAffinity display-affinity values (winuser.h).
 # WDA_EXCLUDEFROMCAPTURE (0x11) keeps the window out of screen captures.
 _WDA_EXCLUDEFROMCAPTURE = 0x11
+# SetLayeredWindowAttributes flag: use a colour key (transparent colour).
+_LWA_COLORKEY = 0x1
 
 # Redraw every 250 ms; re-track the Tibia window every 2nd redraw (500 ms).
 _REDRAW_MS = 250
@@ -56,7 +58,7 @@ _TRACK_EVERY_N_REDRAWS = 2
 # a solid lime square + "OVERLAY" text in the client corner. It proves
 # the window itself composites on screen, even before any region is
 # located. Temporary by design — it disappears on its own.
-_STARTUP_MARKER_SECS = 5
+_STARTUP_MARKER_SECS = 15
 
 # Target marker: a small square centred on the target pixel.
 _TARGET_MARKER_HALF = 10
@@ -291,7 +293,26 @@ class Overlay:
             result = windll.user32.SetWindowDisplayAffinity(
                 hwnd, _WDA_EXCLUDEFROMCAPTURE
             )
-            return bool(result)
+            if not result:
+                return False
+            # Set the transparent colour key ourselves as well. Tk's
+            # -transparentcolor is supposed to do this, but if its
+            # SetLayeredWindowAttributes call ran before the window
+            # actually had WS_EX_LAYERED, it silently failed — leaving
+            # a layered window with no attributes, i.e. fully
+            # invisible even though Tk reports it viewable. Doing it
+            # here, after the style is applied, guarantees black is
+            # the key. Best effort: log on failure, do not disable.
+            try:
+                if not windll.user32.SetLayeredWindowAttributes(
+                    hwnd, 0, 0, _LWA_COLORKEY
+                ):
+                    Console.log(
+                        "Overlay: SetLayeredWindowAttributes failed"
+                    )
+            except Exception:  # noqa: BLE001 - Tk may have set the key
+                pass
+            return True
         except Exception:  # noqa: BLE001 - any failure disables overlay
             return False
 
@@ -438,6 +459,25 @@ class Overlay:
         try:
             self.top.deiconify()
         except Exception:  # noqa: BLE001 - window may be going away
+            pass
+        # Re-assert topmost on every track (no focus steal): if the
+        # game window is itself topmost, or the user clicked it, it can
+        # otherwise end up above the overlay for good. Also re-apply
+        # the transparent colour on (re)acquisition, in case a
+        # withdraw/deiconify cycle dropped it.
+        try:
+            self.top.attributes("-transparentcolor", "black")
+        except Exception:  # noqa: BLE001 - transparency is cosmetic
+            pass
+        try:
+            win32gui.SetWindowPos(
+                hwnd,
+                win32con.HWND_TOPMOST,
+                0, 0, 0, 0,
+                win32con.SWP_NOMOVE | win32con.SWP_NOSIZE
+                | win32con.SWP_NOACTIVATE,
+            )
+        except Exception:  # noqa: BLE001 - topmost already held, or not needed
             pass
 
 
