@@ -424,17 +424,20 @@ class Overlay:
                 self._tracking
                 and self._redraw_count % _TOPMOST_EVERY_N_REDRAWS == 0
             ):
-                # Re-assert the OVERLAY on top (bare Z-order change
-                # only, no geometry/transparency churn, so no
-                # flashing): activating the game (e.g. on Reload) can
-                # otherwise leave the overlay behind it. NOTE the
-                # HWND: this must be the overlay's own window id.
-                # The old code passed the Tibia window's HWND here,
-                # which raised the GAME above the overlay instead —
-                # that is what hid the boxes after the flashing fix
-                # stopped re-applying everything every 500 ms (the
-                # churn had accidentally kept flip-flopping the
-                # overlay back on top, i.e. the flashing).
+                # Heal the topmost flag our old buggy build left on
+                # the game window, then re-assert the OVERLAY on top
+                # (bare Z-order change only, no geometry/transparency
+                # churn, so no flashing). This is what heals a client
+                # that is already tracked (stable rect, so
+                # _track_window early-returns) but still topmost:
+                # clicking it covers the overlay and it never comes
+                # back until the flag is cleared. NOTE the HWNDs: the
+                # clear targets the Tibia window, the re-assertion
+                # targets the overlay's own window id.
+                try:
+                    self._clear_tibia_topmost(_find_tibia_window())
+                except Exception:  # noqa: BLE001 - best effort only
+                    pass
                 try:
                     win32gui.SetWindowPos(
                         self.top.winfo_id(),
@@ -522,6 +525,37 @@ class Overlay:
         except Exception:  # noqa: BLE001 - window may be going away
             pass
 
+    def _clear_tibia_topmost(self, hwnd):
+        """Remove the topmost flag from the Tibia window if our old
+        buggy build set it (it called SetWindowPos with the Tibia
+        HWND instead of the overlay's, in 841bf2e/55f2ed8). A topmost
+        game window comes to the front whenever it is activated —
+        user click, or the bot's own WindowManager.activate on every
+        key/mouse op while running — and covers the overlay; the
+        overlay's own re-assertion could not win reliably. Clearing
+        the flag restores the client's normal (non-topmost) state.
+        This only clears a window-manager Z-order flag; it does not
+        touch the game process (no injection/hooks/memory reads),
+        the same class of operation as activating the window.
+        Best effort; logs when it actually clears the flag."""
+        if hwnd is None:
+            return
+        try:
+            exstyle = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
+        except Exception:  # noqa: BLE001 - window may be going away
+            return
+        if not (exstyle & win32con.WS_EX_TOPMOST):
+            return
+        try:
+            win32gui.SetWindowPos(
+                hwnd, win32con.HWND_NOTOPMOST, 0, 0, 0, 0,
+                win32con.SWP_NOMOVE | win32con.SWP_NOSIZE
+                | win32con.SWP_NOACTIVATE,
+            )
+            Console.log("Overlay: cleared Tibia topmost flag")
+        except Exception:  # noqa: BLE001 - best effort only
+            pass
+
     def _track_window(self):
         """Position/resize the overlay to the Tibia client rect so it
         follows the client if it moves. Hidden while the client is not
@@ -569,7 +603,9 @@ class Overlay:
         # re-apply the transparent colour on (re)acquisition, in case
         # a withdraw/deiconify cycle dropped it. NOTE the HWND: the
         # SetWindowPos must target the OVERLAY (self.top.winfo_id()),
-        # not the Tibia window found above.
+        # not the Tibia window found above. First clear the topmost
+        # flag our old buggy build left on the game window itself.
+        self._clear_tibia_topmost(hwnd)
         try:
             self.top.attributes("-transparentcolor", "black")
         except Exception:  # noqa: BLE001 - transparency is cosmetic
