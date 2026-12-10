@@ -181,6 +181,7 @@ class GUIManager:
             command=self.toggleHaste,
         )
         self.overlay = None
+        self._locate_attempts = 0
 
         # dropdowns
         self.selected_hunt = tk.StringVar(self.frame)
@@ -708,6 +709,22 @@ class GUIManager:
             HWND, 34, byref(c_int(0x00312C8D)), sizeof(c_int)
         )
 
+    def _locate_regions_for_overlay(self):
+        """Locate the GameUI regions once for the overlay (see
+        overlay.locate_regions_for_overlay). Retried every 30 s while
+        regions are still missing, up to 10 attempts, so opening the
+        Tibia client after the bot still gets boxes without a restart
+        or enabling a module."""
+        from lib.utils.overlay import locate_regions_for_overlay
+
+        if getattr(self, "overlay", None) is None:
+            return
+        located = locate_regions_for_overlay()
+        Console.log(f"Overlay: located {located}/6 regions")
+        self._locate_attempts += 1
+        if located < 6 and self._locate_attempts < 10:
+            self.rootWindow.after(30000, self._locate_regions_for_overlay)
+
     def start(self):
         self.configure_widgets()
         # The overlay is always on (no checkbox): create it once at
@@ -715,6 +732,10 @@ class GUIManager:
         # unavailable it stays off and the bot runs normally.
         if self._create_overlay():
             Console.log("Overlay: on")
+            # Regions are otherwise only located when their module is
+            # switched on — locate them once shortly after the window
+            # shows so the overlay has boxes to draw right away.
+            self.rootWindow.after(500, self._locate_regions_for_overlay)
         else:
             Console.log("Overlay: unavailable, disabled")
         self.rootWindow.mainloop()

@@ -90,9 +90,9 @@ def executeAction() -> None:
         # CV overlay highlights (cheap, non-blocking): only the values
         # already computed this tick are used — never force a fresh
         # hasTarget/isAttacking computation just for the overlay. The
-        # push itself only copies the current GameUI regions into a
-        # snapshot; the overlay window redraws on the tkinter main
-        # thread. No-op when no overlay instance exists.
+        # push mainly carries the combat marker (TARGET/ATTACKING);
+        # region boxes are rebuilt by the overlay from GameUI each
+        # redraw, so boxes also show while the bot is paused.
         from lib.utils.overlay import build_and_push_highlights
 
         build_and_push_highlights(

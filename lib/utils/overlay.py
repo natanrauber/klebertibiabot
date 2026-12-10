@@ -22,9 +22,12 @@ the bot's screenshots and breaking template matching.
 
 THREADING: the tick loop (executeAction) never blocks on drawing and
 never calls tkinter. It only pushes a cheap snapshot (a list of
-(label, rect, colour) tuples) into a lock-protected slot. The tkinter
-main thread redraws from that snapshot on a throttled after() callback
-(every 250 ms) and re-tracks the Tibia window position every ~500 ms.
+(label, rect, colour) tuples) into a lock-protected slot, which
+carries the combat marker (TARGET / ATTACKING). The tkinter main
+thread redraws from GameUI every 250 ms — it rebuilds the region
+boxes itself (cheap, no screenshots) so boxes also show while the
+bot is paused, when there is no tick and no push — and re-tracks
+the Tibia window position every ~500 ms.
 
 NO CONFIDENCE NUMBERS: the bot's template matches use a 0.9 threshold
 and do not return a score, so labels carry region/state names only.
@@ -202,6 +205,9 @@ class Overlay:
         self._highlights = []
         self._after_id = None
         self._redraw_count = 0
+        # Whether the Tibia client is currently found/tracked; drives
+        # the "no regions located yet" label and the tracking logs.
+        self._tracking = False
         # Overlay top-left in virtual-screen coordinates; highlight
         # rects are screen coords, canvas coords subtract this origin.
         self._origin = (0, 0)
@@ -300,7 +306,17 @@ class Overlay:
             if self._redraw_count % _TRACK_EVERY_N_REDRAWS == 0:
                 self._track_window()
             with self._lock:
-                highlights = list(self._highlights)
+                pushed = list(self._highlights)
+            # Region boxes are rebuilt from GameUI every redraw: the
+            # tick loop only pushes while the bot is running, so relying
+            # on the pushed snapshot alone would leave the overlay
+            # blank while paused (and right after the startup locate).
+            # The pushed snapshot still supplies the combat marker
+            # (TARGET / ATTACKING), which only the tick loop knows.
+            highlights = build_highlights(False, False)
+            highlights += [
+                h for h in pushed if h[0] in ("TARGET", "ATTACKING")
+            ]
             ox, oy = self._origin
             self.canvas.delete("all")
             for label, (x1, y1, x2, y2), colour in highlights:
@@ -311,6 +327,16 @@ class Overlay:
                 self.canvas.create_text(
                     x1 - ox + 2, y1 - oy - 4,
                     text=label, fill=colour, anchor="sw",
+                    font=("TkDefaultFont", 10, "bold"),
+                )
+            if not highlights and self._tracking:
+                # The overlay is alive and tracking the client, but
+                # nothing is located yet — say so on the client instead
+                # of staying invisible.
+                self.canvas.create_text(
+                    6, 4,
+                    text="Overlay on — no regions located yet",
+                    fill="#76ff03", anchor="nw",
                     font=("TkDefaultFont", 10, "bold"),
                 )
         except Exception as exc:  # noqa: BLE001 - overlay must never break the GUI
@@ -324,9 +350,12 @@ class Overlay:
     def _track_window(self):
         """Position/resize the overlay to the Tibia client rect so it
         follows the client if it moves. Hidden while the client is not
-        found."""
+        found. Logs only on found/lost transitions."""
         hwnd = _find_tibia_window()
         if hwnd is None:
+            if self._tracking:
+                self._tracking = False
+                Console.log("Overlay: Tibia window not found")
             try:
                 self.top.withdraw()
             except Exception:  # noqa: BLE001 - window may be going away
@@ -337,6 +366,12 @@ class Overlay:
         except Exception:  # noqa: BLE001 - client may have just closed
             return
         self._origin = (int(left), int(top))
+        if not self._tracking:
+            self._tracking = True
+            Console.log(
+                "Overlay: tracking Tibia "
+                f"({int(right - left)}x{int(bottom - top)})"
+            )
         self.top.geometry(
             f"{int(right - left)}x{int(bottom - top)}+{int(left)}+{int(top)}"
         )
@@ -354,9 +389,41 @@ def push_highlights(highlights):
         inst.set_highlights(highlights)
 
 
+def locate_regions_for_overlay():
+    """Locate all GameUI regions once so the overlay has boxes to draw
+    even before any bot module is enabled. Regions are otherwise only
+    located when their module is switched on (or on Reload), and the
+    tick loop only pushes highlights while the bot is running — so
+    without this, a freshly opened bot shows an empty overlay. These
+    are the same locates the bot runs on module enable, in the same
+    order as the benchmark setup cycle. Safe on the main thread.
+    Returns how many of the six regions were located. Containers are
+    not located here (they need a selected container; they appear once
+    Drop/Eat locates them)."""
+    located = 0
+    for locate in (
+        GameUI.locateHealthBar,
+        GameUI.locateGameWindow,
+        GameUI.locateBattleWindow,
+        GameUI.locateStatsWindow,
+        GameUI.locateRingSlot,
+        GameUI.locateMap,
+    ):
+        try:
+            if locate():
+                located += 1
+        except Exception:  # noqa: BLE001 - one region must not block the rest
+            pass
+    return located
+
+
 def build_and_push_highlights(has_target, is_attacking):
     """Build the highlight list from the current GameUI regions + combat
     state and push it to the overlay (no-op when no overlay instance
     exists). The overlay is always on, so there is no on/off gate here.
-    Cheap: reads only the already-located GameUI globals, no screenshots."""
+    Cheap: reads only the already-located GameUI globals, no screenshots.
+    NOTE: the overlay's redraw rebuilds the region boxes from GameUI
+    itself and takes only the combat marker (TARGET/ATTACKING) from
+    this push — that is what carries the live combat state, and it is
+    also why boxes show while the bot is paused (no tick, no push)."""
     push_highlights(build_highlights(has_target, is_attacking))
