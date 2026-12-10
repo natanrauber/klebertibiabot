@@ -53,6 +53,9 @@ _LWA_COLORKEY = 0x1
 # Redraw every 250 ms; re-track the Tibia window every 2nd redraw (500 ms).
 _REDRAW_MS = 250
 _TRACK_EVERY_N_REDRAWS = 2
+# Re-assert the overlay on top every 20th redraw (5 s). A bare Z-order
+# change only — no geometry/transparency churn, so no flashing.
+_TOPMOST_EVERY_N_REDRAWS = 20
 
 # Startup visibility marker: for the first seconds after creation, draw
 # a solid lime square + "OVERLAY" text in the client corner. It proves
@@ -185,6 +188,14 @@ def _find_tibia_window():
         try:
             if win32gui.IsWindowVisible(hwnd):
                 if win32gui.GetWindowText(hwnd).startswith("Tibia"):
+                    # Skip minimized windows: GetWindowRect on one
+                    # returns the parked rect (160x28 at -32000,
+                    # -32000), the client is not on screen to track,
+                    # and screenshots of it cannot match templates —
+                    # tracking it hid the overlay off-screen and the
+                    # startup locate found 0/6 (2026-12-09).
+                    if win32gui.IsIconic(hwnd):
+                        return True
                     found.append(hwnd)
         except Exception:  # noqa: BLE001 - window may vanish mid-enumeration
             pass
@@ -357,11 +368,14 @@ class Overlay:
         for label, (x1, y1, x2, y2), colour in highlights:
             self.canvas.create_rectangle(
                 x1 - ox, y1 - oy, x2 - ox, y2 - oy,
-                outline=colour, width=2,
+                outline=colour, width=3,
             )
+            # Label inside the box (top-left): the old above-the-box
+            # placement clipped off the canvas for boxes at the top
+            # edge, and thin 2px outlines were easy to miss.
             self.canvas.create_text(
-                x1 - ox + 2, y1 - oy - 4,
-                text=label, fill=colour, anchor="sw",
+                x1 - ox + 3, y1 - oy + 3,
+                text=label, fill=colour, anchor="nw",
                 font=("TkDefaultFont", 10, "bold"),
             )
         if waiting:
@@ -388,6 +402,13 @@ class Overlay:
                 text="OVERLAY", fill="#76ff03", anchor="nw",
                 font=("TkDefaultFont", 10, "bold"),
             )
+        # Force the canvas to paint now: with a layered window the
+        # items can otherwise sit unpainted while the log already
+        # claims they are drawn. Only runs when the content changed.
+        try:
+            self.canvas.update_idletasks()
+        except Exception:  # noqa: BLE001 - painting is best effort
+            pass
 
     def _redraw(self):
         # Runs on the tkinter main thread only. The next redraw is
@@ -399,6 +420,31 @@ class Overlay:
             self._redraw_count += 1
             if self._redraw_count % _TRACK_EVERY_N_REDRAWS == 0:
                 self._track_window()
+            if (
+                self._tracking
+                and self._redraw_count % _TOPMOST_EVERY_N_REDRAWS == 0
+            ):
+                # Re-assert the OVERLAY on top (bare Z-order change
+                # only, no geometry/transparency churn, so no
+                # flashing): activating the game (e.g. on Reload) can
+                # otherwise leave the overlay behind it. NOTE the
+                # HWND: this must be the overlay's own window id.
+                # The old code passed the Tibia window's HWND here,
+                # which raised the GAME above the overlay instead —
+                # that is what hid the boxes after the flashing fix
+                # stopped re-applying everything every 500 ms (the
+                # churn had accidentally kept flip-flopping the
+                # overlay back on top, i.e. the flashing).
+                try:
+                    win32gui.SetWindowPos(
+                        self.top.winfo_id(),
+                        win32con.HWND_TOPMOST,
+                        0, 0, 0, 0,
+                        win32con.SWP_NOMOVE | win32con.SWP_NOSIZE
+                        | win32con.SWP_NOACTIVATE,
+                    )
+                except Exception:  # noqa: BLE001 - topmost already held
+                    pass
             with self._lock:
                 pushed = list(self._highlights)
             # Region boxes are rebuilt from GameUI every redraw: the
@@ -422,8 +468,24 @@ class Overlay:
             # what made the overlay flash.
             drawn = (tuple(highlights), waiting, marker_on, self._origin)
             if drawn != self._last_drawn:
-                self._last_drawn = drawn
+                # NOTE: _last_drawn is set only AFTER _draw succeeds.
+                # Setting it first would poison the next redraw: a
+                # failed draw would leave the canvas empty while the
+                # state claims it is drawn, and every later redraw
+                # would skip drawing forever.
                 self._draw(highlights, waiting, marker_on)
+                self._last_drawn = drawn
+                if highlights:
+                    # Screen rects, so the next console log shows
+                    # exactly where the boxes are (and whether any
+                    # are off-canvas once the origin is subtracted).
+                    Console.log(
+                        "Overlay: boxes: "
+                        + ", ".join(
+                            f"{label} {rect}"
+                            for label, rect, _ in highlights
+                        )
+                    )
             # Live-state diagnostic, logged only when it changes: how
             # many boxes are drawn, whether Tk thinks the window is
             # viewable, and its real geometry. This is what tells a
@@ -449,23 +511,35 @@ class Overlay:
             except Exception:  # noqa: BLE001 - root may be going away
                 pass
 
+    def _hide(self, message):
+        """Hide the overlay (client gone or minimized). Logs only on
+        the found -> hidden transition."""
+        if self._tracking:
+            self._tracking = False
+            Console.log(message)
+        try:
+            self.top.withdraw()
+        except Exception:  # noqa: BLE001 - window may be going away
+            pass
+
     def _track_window(self):
         """Position/resize the overlay to the Tibia client rect so it
         follows the client if it moves. Hidden while the client is not
         found. Logs only on found/lost transitions."""
         hwnd = _find_tibia_window()
         if hwnd is None:
-            if self._tracking:
-                self._tracking = False
-                Console.log("Overlay: Tibia window not found")
-            try:
-                self.top.withdraw()
-            except Exception:  # noqa: BLE001 - window may be going away
-                pass
+            self._hide("Overlay: Tibia window not found")
             return
         try:
             left, top, right, bottom = win32gui.GetWindowRect(hwnd)
         except Exception:  # noqa: BLE001 - client may have just closed
+            return
+        if left == -32000 and top == -32000:
+            # Minimized (parked off-screen): hide, do not track. The
+            # finder already skips iconic windows, so this is a
+            # safety net for a window that minimized after it was
+            # found.
+            self._hide("Overlay: Tibia window minimized")
             return
         rect = (int(left), int(top), int(right), int(bottom))
         if self._tracking and rect == self._rect:
@@ -489,18 +563,20 @@ class Overlay:
             self.top.deiconify()
         except Exception:  # noqa: BLE001 - window may be going away
             pass
-        # Re-assert topmost on every track (no focus steal): if the
-        # game window is itself topmost, or the user clicked it, it can
-        # otherwise end up above the overlay for good. Also re-apply
-        # the transparent colour on (re)acquisition, in case a
-        # withdraw/deiconify cycle dropped it.
+        # Re-assert topmost on (re)acquisition (no focus steal): if
+        # the game window is itself topmost, or the user clicked it,
+        # it can otherwise end up above the overlay for good. Also
+        # re-apply the transparent colour on (re)acquisition, in case
+        # a withdraw/deiconify cycle dropped it. NOTE the HWND: the
+        # SetWindowPos must target the OVERLAY (self.top.winfo_id()),
+        # not the Tibia window found above.
         try:
             self.top.attributes("-transparentcolor", "black")
         except Exception:  # noqa: BLE001 - transparency is cosmetic
             pass
         try:
             win32gui.SetWindowPos(
-                hwnd,
+                self.top.winfo_id(),
                 win32con.HWND_TOPMOST,
                 0, 0, 0, 0,
                 win32con.SWP_NOMOVE | win32con.SWP_NOSIZE
