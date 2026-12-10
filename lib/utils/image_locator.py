@@ -8,6 +8,7 @@ from PIL import ImageGrab
 from pyscreeze import Box
 
 from lib.config import Config
+from lib.utils.console import Console
 from lib.utils.dir import Dir
 
 ImageGrab.grab = partial(ImageGrab.grab, all_screens=True)
@@ -16,6 +17,71 @@ ImageGrab.grab = partial(ImageGrab.grab, all_screens=True)
 # (cv2.imread + PNG decode) on every match is a free win. Keyed by
 # (path, grayscale).
 _template_cache: dict = {}
+
+# OBS Virtual Camera capture (issue #27). One ObsCapture per camera
+# index, recreated when the index changes; None until first use. The
+# fallback line is logged once per outage, not on every screenshot.
+_obs = None
+_obs_camera_index = None
+_obs_fallback_logged = False
+
+
+def _obs_capture():
+    """The ObsCapture for the currently configured camera index,
+    recreated when the index changes. Lazily imported so the screen
+    path never touches the OBS module (or win32gui) at import time."""
+    global _obs, _obs_camera_index
+    index = Config.getObsCameraIndex()
+    if _obs is None or _obs_camera_index != index:
+        if _obs is not None:
+            _obs.close()
+        from lib.utils.obs_capture import ObsCapture
+
+        _obs = ObsCapture(index)
+        _obs_camera_index = index
+    return _obs
+
+
+def _obs_screenshot(region):
+    """The OBS composite for the selected monitor (cropped to region
+    when one is given), or None when the camera or the client window
+    is unavailable. Logs the fallback line once per outage; the caller
+    falls back to the screen path so the bot keeps running."""
+    global _obs_fallback_logged
+    try:
+        monitor = Box(
+            Config.getMonitorX(),
+            Config.getMonitorY(),
+            Config.getMonitorWidth(),
+            Config.getMonitorHeight(),
+        )
+        img = _obs_capture().composite(monitor)
+    except Exception:  # noqa: BLE001 - any OBS failure falls back
+        img = None
+    if img is None:
+        if not _obs_fallback_logged:
+            Console.log(
+                "OBS Virtual Camera unavailable, "
+                "falling back to screen capture"
+            )
+            _obs_fallback_logged = True
+        return None
+    _obs_fallback_logged = False
+    if region is None:
+        return img
+    # Crop to the requested region (monitor-relative). PIL crop pads
+    # out-of-bounds areas with black, like a screenshot of an empty
+    # area would.
+    rel_left = int(region.left) - Config.getMonitorX()
+    rel_top = int(region.top) - Config.getMonitorY()
+    return img.crop(
+        (
+            rel_left,
+            rel_top,
+            rel_left + int(region.width),
+            rel_top + int(region.height),
+        )
+    )
 
 
 def _load_template(image: str, grayscale: bool):
@@ -36,6 +102,17 @@ class ImageLocator:
         imageFilename: str | None = None,
         region: Optional[Box] = None,
     ):
+        # OBS source (issue #27): the composite is already in screen
+        # coordinates, so it is a drop-in replacement for the BitBlt
+        # screenshot. When the camera or the client is unavailable it
+        # returns None and we fall through to the screen path (already
+        # logged once) so the bot keeps running on Pagodera.
+        if Config.getCaptureSource() == "obs":
+            img = _obs_screenshot(region)
+            if img is not None:
+                if imageFilename is not None:
+                    img.save(imageFilename)
+                return img
         if region is None:
             # The selected monitor is not necessarily at (0, 0) of the
             # virtual desktop: capture its actual rectangle, or the
@@ -79,18 +156,39 @@ class ImageLocator:
         coordinates. Returns an RGB array (same values as pyautogui.pixel).
         A small region grab is far cheaper than a full-screen one, which is
         what the per-tick state checks use. Returns None on any failure.
+        Goes through screenshot(), so the OBS source is honoured and the
+        screen path is byte-for-byte the old pyautogui call.
         """
         try:
-            left = int(region.left)
-            top = int(region.top)
             width = int(region.width)
             height = int(region.height)
             if width <= 0 or height <= 0:
                 return None
-            image = pyautogui.screenshot(region=(left, top, width, height))
+            image = ImageLocator.screenshot(region=region)
             if image is None:
                 return None
             return np.array(image)
+        except Exception:
+            return None
+
+    @staticmethod
+    def read_pixel(x: int, y: int):
+        """(R, G, B) at virtual-screen coordinates (x, y) from the
+        CURRENT capture source, or None when the point is outside the
+        captured monitor or the capture fails. Screen source reads the
+        real screen directly (pyautogui.pixel); OBS source reads the
+        composited frame, never the real (black) screen — so callers
+        that read a single pixel never bypass the capture source."""
+        if Config.getCaptureSource() == "obs":
+            try:
+                image = ImageLocator.screenshot()
+                if image is None:
+                    return None
+                return ImageLocator.pixel_at(np.array(image), x, y)
+            except Exception:
+                return None
+        try:
+            return pyautogui.pixel(x, y)
         except Exception:
             return None
 
@@ -177,6 +275,29 @@ class ImageLocator:
         grayscale: bool = False,
         confidence: float = 0.9,
     ) -> Optional[Box]:
+        # OBS source: pyautogui.locateOnScreen screenshots the real
+        # screen itself, so it would see the black BattlEye window.
+        # Match against a crop of the composited OBS image instead,
+        # with the same semantics (first match, Box in screen coords).
+        if Config.getCaptureSource() == "obs":
+            crop = ImageLocator.screenshot_region_rgb(region)
+            if crop is None:
+                return None
+            bgr = cv2.cvtColor(crop, cv2.COLOR_RGB2BGR)
+            if grayscale:
+                bgr = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+            template = _load_template(image, grayscale)
+            if template is None:
+                return None
+            points = ImageLocator._match(bgr, template, confidence)
+            if not points:
+                return None
+            return Box(
+                int(region.left) + points[0][0],
+                int(region.top) + points[0][1],
+                template.shape[1],
+                template.shape[0],
+            )
         try:
             _box = pyautogui.locateOnScreen(
                 image,
