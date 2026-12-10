@@ -221,6 +221,13 @@ class Overlay:
         # (highlight count / viewable / geometry), for diagnostics.
         self._created_at = time.monotonic()
         self._last_state = None
+        # Last drawn content, and last tracked client rect: the redraw
+        # only touches the canvas when the content actually changed,
+        # and tracking only touches the window when the client moved.
+        # Redrawing identical boxes 4x/s and re-applying geometry /
+        # topmost / transparency 2x/s made the overlay visibly flash.
+        self._last_drawn = None
+        self._rect = None
         # Overlay top-left in virtual-screen coordinates; highlight
         # rects are screen coords, canvas coords subtract this origin.
         self._origin = (0, 0)
@@ -341,6 +348,47 @@ class Overlay:
         if self.enabled:
             self._after_id = self.root.after(_REDRAW_MS, self._redraw)
 
+    def _draw(self, highlights, waiting, marker_on):
+        """(Re)draw the canvas content. Called only when the content
+        actually changed (see _redraw), so a stable overlay is never
+        repainted and never flashes."""
+        ox, oy = self._origin
+        self.canvas.delete("all")
+        for label, (x1, y1, x2, y2), colour in highlights:
+            self.canvas.create_rectangle(
+                x1 - ox, y1 - oy, x2 - ox, y2 - oy,
+                outline=colour, width=2,
+            )
+            self.canvas.create_text(
+                x1 - ox + 2, y1 - oy - 4,
+                text=label, fill=colour, anchor="sw",
+                font=("TkDefaultFont", 10, "bold"),
+            )
+        if waiting:
+            # The overlay is alive and tracking the client, but
+            # nothing is located yet — say so on the client instead
+            # of staying invisible.
+            self.canvas.create_text(
+                6, 4,
+                text="Overlay on — no regions located yet",
+                fill="#76ff03", anchor="nw",
+                font=("TkDefaultFont", 10, "bold"),
+            )
+        if marker_on:
+            # Startup visibility marker (temporary): a solid square
+            # + label in the client corner. If this shows, the
+            # window composites fine and any missing boxes are a
+            # content/coordinates problem; if it does not show, the
+            # window itself is not reaching the screen.
+            self.canvas.create_rectangle(
+                4, 4, 44, 44, fill="#76ff03", outline="",
+            )
+            self.canvas.create_text(
+                50, 4,
+                text="OVERLAY", fill="#76ff03", anchor="nw",
+                font=("TkDefaultFont", 10, "bold"),
+            )
+
     def _redraw(self):
         # Runs on the tkinter main thread only. The next redraw is
         # scheduled in a finally: a transient failure (e.g. the Tibia
@@ -363,45 +411,19 @@ class Overlay:
             highlights += [
                 h for h in pushed if h[0] in ("TARGET", "ATTACKING")
             ]
-            ox, oy = self._origin
-            self.canvas.delete("all")
-            for label, (x1, y1, x2, y2), colour in highlights:
-                self.canvas.create_rectangle(
-                    x1 - ox, y1 - oy, x2 - ox, y2 - oy,
-                    outline=colour, width=2,
-                )
-                self.canvas.create_text(
-                    x1 - ox + 2, y1 - oy - 4,
-                    text=label, fill=colour, anchor="sw",
-                    font=("TkDefaultFont", 10, "bold"),
-                )
-            if not highlights and self._tracking:
-                # The overlay is alive and tracking the client, but
-                # nothing is located yet — say so on the client instead
-                # of staying invisible.
-                self.canvas.create_text(
-                    6, 4,
-                    text="Overlay on — no regions located yet",
-                    fill="#76ff03", anchor="nw",
-                    font=("TkDefaultFont", 10, "bold"),
-                )
-            if (
+            waiting = not highlights and self._tracking
+            marker_on = (
                 self._tracking
                 and time.monotonic() - self._created_at < _STARTUP_MARKER_SECS
-            ):
-                # Startup visibility marker (temporary): a solid square
-                # + label in the client corner. If this shows, the
-                # window composites fine and any missing boxes are a
-                # content/coordinates problem; if it does not show, the
-                # window itself is not reaching the screen.
-                self.canvas.create_rectangle(
-                    4, 4, 44, 44, fill="#76ff03", outline="",
-                )
-                self.canvas.create_text(
-                    50, 4,
-                    text="OVERLAY", fill="#76ff03", anchor="nw",
-                    font=("TkDefaultFont", 10, "bold"),
-                )
+            )
+            # Only touch the canvas when the content actually changed
+            # (boxes, waiting label, marker, or the origin they are
+            # drawn against). Repainting identical content 4x/s is
+            # what made the overlay flash.
+            drawn = (tuple(highlights), waiting, marker_on, self._origin)
+            if drawn != self._last_drawn:
+                self._last_drawn = drawn
+                self._draw(highlights, waiting, marker_on)
             # Live-state diagnostic, logged only when it changes: how
             # many boxes are drawn, whether Tk thinks the window is
             # viewable, and its real geometry. This is what tells a
@@ -445,13 +467,20 @@ class Overlay:
             left, top, right, bottom = win32gui.GetWindowRect(hwnd)
         except Exception:  # noqa: BLE001 - client may have just closed
             return
-        self._origin = (int(left), int(top))
+        rect = (int(left), int(top), int(right), int(bottom))
+        if self._tracking and rect == self._rect:
+            # Client has not moved or resized: do not touch geometry,
+            # Z-order or transparency. Re-applying them every 500 ms
+            # forced the window to recompose and made it flash.
+            return
+        self._rect = rect
+        self._origin = (rect[0], rect[1])
         if not self._tracking:
             self._tracking = True
             Console.log(
                 "Overlay: tracking Tibia "
-                f"({int(right - left)}x{int(bottom - top)} "
-                f"at {int(left)},{int(top)})"
+                f"({rect[2] - rect[0]}x{rect[3] - rect[1]} "
+                f"at {rect[0]},{rect[1]})"
             )
         self.top.geometry(
             f"{int(right - left)}x{int(bottom - top)}+{int(left)}+{int(top)}"
