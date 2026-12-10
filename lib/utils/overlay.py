@@ -36,7 +36,7 @@ and do not return a score, so labels carry region/state names only.
 import threading
 import time
 import tkinter as tk
-from ctypes import byref, c_int, c_uint, c_void_p, POINTER, sizeof, windll
+from ctypes import windll
 
 import win32con
 import win32gui
@@ -50,24 +50,6 @@ from lib.utils.status import Status
 _WDA_EXCLUDEFROMCAPTURE = 0x11
 # SetLayeredWindowAttributes flag: use a colour key (transparent colour).
 _LWA_COLORKEY = 0x1
-
-# Declare the affinity functions' signatures explicitly: the HWND is
-# a 64-bit handle, so it must be passed as a pointer (c_void_p), not
-# as the 32-bit c_int ctypes assumes without argtypes — otherwise a
-# large HWND is truncated and both calls fail with
-# ERROR_INVALID_WINDOW_HANDLE (1400). Best effort (old Windows
-# without the export, or the stubbed windll in tests, just skips).
-try:
-    windll.user32.SetWindowDisplayAffinity.argtypes = [
-        c_void_p, c_uint,
-    ]
-    windll.user32.SetWindowDisplayAffinity.restype = c_int
-    windll.user32.GetWindowDisplayAffinity.argtypes = [
-        c_void_p, POINTER(c_uint),
-    ]
-    windll.user32.GetWindowDisplayAffinity.restype = c_int
-except Exception:  # noqa: BLE001 - export missing; calls use defaults
-    pass
 
 
 def _win32_last_error():
@@ -588,30 +570,19 @@ class Overlay:
             pass
 
     def _ensure_capture_exclusion(self, hwnd, initial=False):
-        """Make sure the overlay is excluded from screen captures
-        (WDA_EXCLUDEFROMCAPTURE). The affinity is set once in
-        _setup_window, but it can be lost when the window is
-        hidden/shown (pause/resume withdraws it) or its style
-        changes — and a visible overlay in the bot's screenshots
-        breaks template matching and the pixel reads the actions
-        depend on. So check the current affinity and re-apply it
-        whenever it is wrong. Logs only when it was lost or the
-        re-apply fails. Returns True when the exclusion is in
-        effect. At setup (initial=True) a failure is silent and the
-        caller disables the overlay; afterwards it is best effort."""
-        try:
-            affinity = c_uint(0)
-            if windll.user32.GetWindowDisplayAffinity(
-                hwnd, byref(affinity)
-            ):
-                if affinity.value == _WDA_EXCLUDEFROMCAPTURE:
-                    return True
-                if not initial:
-                    Console.log(
-                        "Overlay: capture exclusion was lost, re-applying"
-                    )
-        except Exception:  # noqa: BLE001 - query unavailable; apply anyway
-            pass
+        """Apply WDA_EXCLUDEFROMCAPTURE so the overlay never appears
+        in the bot's screenshots. This is deliberately the same plain
+        SetWindowDisplayAffinity call that _setup_window uses — no
+        declared argtypes, no GetWindowDisplayAffinity check. The
+        fancier version (explicit 64-bit argtypes + a Get first) made
+        the re-apply fail with ERROR_INVALID_PARAMETER (87) on real
+        Windows, while the plain call works. The Set is idempotent,
+        so calling it on (re)acquisition and every 5 s is harmless.
+        Returns True when the exclusion is in effect. At setup
+        (initial=True) a failure is silent and the caller disables
+        the overlay; afterwards it logs the Windows error code and
+        returns False so the caller can disable the overlay instead
+        of polluting the screenshots."""
         try:
             if windll.user32.SetWindowDisplayAffinity(
                 hwnd, _WDA_EXCLUDEFROMCAPTURE
@@ -697,17 +668,6 @@ class Overlay:
             # Z-order or transparency. Re-applying them every 500 ms
             # forced the window to recompose and made it flash.
             return
-        # First make sure the capture exclusion is in effect: if it
-        # cannot be applied, the overlay would pollute the bot's
-        # screenshots and break the actions, so disable it instead
-        # of showing it. NOTE the HWND: the OVERLAY's own id, not
-        # the Tibia window's.
-        if not self._ensure_capture_exclusion(self.top.winfo_id()):
-            self._disable(
-                "Overlay: disabled — capture exclusion cannot be "
-                "maintained, screenshots must stay clean"
-            )
-            return
         self._rect = rect
         self._origin = (rect[0], rect[1])
         if not self._tracking:
@@ -737,6 +697,19 @@ class Overlay:
             self.top.attributes("-transparentcolor", "black")
         except Exception:  # noqa: BLE001 - transparency is cosmetic
             pass
+        # Re-apply the capture exclusion on (re)acquisition, now
+        # that the window is visible again (same conditions as the
+        # setup call that works): hiding/showing it can lose the
+        # exclusion, and a visible overlay in the bot's screenshots
+        # breaks the actions. If it cannot be restored, disable the
+        # overlay instead of polluting the screenshots. NOTE the
+        # HWND: the OVERLAY's own id, not the Tibia window's.
+        if not self._ensure_capture_exclusion(self.top.winfo_id()):
+            self._disable(
+                "Overlay: disabled — capture exclusion cannot be "
+                "maintained, screenshots must stay clean"
+            )
+            return
         try:
             win32gui.SetWindowPos(
                 self.top.winfo_id(),
