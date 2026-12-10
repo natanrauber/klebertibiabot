@@ -180,18 +180,7 @@ class GUIManager:
             style="Custom.TCheckbutton",
             command=self.toggleHaste,
         )
-        self.checkbox_separator5 = ttk.Frame(
-            self.frame, height=10, width=10, style="Custom.TFrame"
-        )
-        self.checkbox_frame5 = ttk.Frame(self.frame, style="Custom.TFrame")
         self.overlay = None
-        self.checkbox_overlay = ttk.Checkbutton(
-            self.checkbox_frame5,
-            text="Overlay",
-            variable=self.option_vars[11],
-            style="Custom.TCheckbutton",
-            command=self.toggleOverlay,
-        )
 
         # dropdowns
         self.selected_hunt = tk.StringVar(self.frame)
@@ -245,10 +234,11 @@ class GUIManager:
         self.rootWindow.quit()
 
     def _create_overlay(self):
-        """Create the CV overlay window (main thread only). Returns False
-        when the overlay is unavailable (e.g. SetWindowDisplayAffinity
-        failed), in which case it stays disabled so the bot's screenshots
-        stay clean."""
+        """Create the CV overlay window (main thread only). The overlay
+        is always on: it is created once at GUI startup, with no checkbox
+        or toggle. Returns False when the overlay is unavailable (e.g.
+        SetWindowDisplayAffinity failed), in which case it stays off so
+        the bot's screenshots stay clean."""
         from lib.utils.overlay import Overlay
 
         try:
@@ -268,22 +258,6 @@ class GUIManager:
             except Exception:  # noqa: BLE001 - overlay is being torn down
                 pass
             self.overlay = None
-
-    def toggleOverlay(self):
-        self.checkbox_overlay.state(  # type: ignore
-            ["!selected" if Config.getOverlay() else "selected"],
-        )
-        if Config.getOverlay():
-            Config.setOverlay(False)
-            self._destroy_overlay()
-        else:
-            Config.setOverlay(True)
-            if not self._create_overlay():
-                Config.setOverlay(False)
-                self.option_vars[11].set(False)
-                self.checkbox_overlay.state(["!selected"])  # type: ignore
-                Console.log("Overlay: unavailable, disabled")
-        Console.log(f"Overlay: {Config.getOverlay()}")
 
     def resume(self):
         self.rootWindow.focus()
@@ -672,7 +646,7 @@ class GUIManager:
         )
 
         self.rootWindow.title(uid)
-        self.rootWindow.geometry("382x420")
+        self.rootWindow.geometry("382x388")
         self.rootWindow.configure(bg="#f9f9f9")
         self.rootWindow.resizable(False, False)
         self.frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
@@ -709,9 +683,6 @@ class GUIManager:
         self.checkbox_ring.pack(side=tk.LEFT, padx=(0, 10))
         self.checkbox_utura.pack(side=tk.LEFT, padx=(0, 10))
         self.checkbox_haste.pack(side=tk.LEFT, padx=(0, 0))
-        self.checkbox_separator5.pack()
-        self.checkbox_frame5.pack(fill=tk.BOTH, expand=True)
-        self.checkbox_overlay.pack(side=tk.LEFT, padx=(0, 10))
 
         # dropdowns
         self.dropdown_separator1.pack()
@@ -739,6 +710,13 @@ class GUIManager:
 
     def start(self):
         self.configure_widgets()
+        # The overlay is always on (no checkbox): create it once at
+        # startup on the tkinter main thread. If capture exclusion is
+        # unavailable it stays off and the bot runs normally.
+        if self._create_overlay():
+            Console.log("Overlay: on")
+        else:
+            Console.log("Overlay: unavailable, disabled")
         self.rootWindow.mainloop()
 
 

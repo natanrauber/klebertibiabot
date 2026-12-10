@@ -37,7 +37,6 @@ from ctypes import byref, c_int, sizeof, windll
 import win32con
 import win32gui
 
-from lib.config import Config
 from lib.utils.console import Console
 from lib.utils.interface import GameUI
 
@@ -171,9 +170,10 @@ def _find_tibia_window():
 
 
 class Overlay:
-    """The overlay window. Created on the tkinter main thread by the GUI
-    toggle; the tick thread only calls set_highlights() / push via the
-    module-level helpers, which never touch tkinter."""
+    """The overlay window. Always on: created on the tkinter main thread
+    by the GUI at startup (no checkbox or toggle); the tick thread only
+    calls set_highlights() / push via the module-level helpers, which
+    never touch tkinter."""
 
     # The live instance, if any (set by __init__, cleared by destroy).
     instance = None
@@ -320,8 +320,8 @@ class Overlay:
 
 
 def push_highlights(highlights):
-    """Thread-safe push from the tick loop. No-op when the overlay is
-    off or unavailable; never blocks and never touches tkinter."""
+    """Thread-safe push from the tick loop. No-op when no overlay
+    instance exists; never blocks and never touches tkinter."""
     inst = Overlay.instance
     if inst is not None and inst.enabled:
         inst.set_highlights(highlights)
@@ -329,8 +329,7 @@ def push_highlights(highlights):
 
 def build_and_push_highlights(has_target, is_attacking):
     """Build the highlight list from the current GameUI regions + combat
-    state and push it to the overlay (no-op when the overlay is off).
+    state and push it to the overlay (no-op when no overlay instance
+    exists). The overlay is always on, so there is no on/off gate here.
     Cheap: reads only the already-located GameUI globals, no screenshots."""
-    if not Config.getOverlay():
-        return
     push_highlights(build_highlights(has_target, is_attacking))

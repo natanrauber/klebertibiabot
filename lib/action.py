@@ -92,7 +92,7 @@ def executeAction() -> None:
         # hasTarget/isAttacking computation just for the overlay. The
         # push itself only copies the current GameUI regions into a
         # snapshot; the overlay window redraws on the tkinter main
-        # thread. No-op when the overlay is off.
+        # thread. No-op when no overlay instance exists.
         from lib.utils.overlay import build_and_push_highlights
 
         build_and_push_highlights(
