@@ -43,6 +43,7 @@ import win32gui
 
 from lib.utils.console import Console
 from lib.utils.interface import GameUI
+from lib.utils.status import Status
 
 # SetWindowDisplayAffinity display-affinity values (winuser.h).
 # WDA_EXCLUDEFROMCAPTURE (0x11) keeps the window out of screen captures.
@@ -418,7 +419,29 @@ class Overlay:
         # dedupes repeats) and the loop carries on.
         try:
             self._redraw_count += 1
-            if self._redraw_count % _TRACK_EVERY_N_REDRAWS == 0:
+            if Status.is_paused():
+                # Hidden while the bot is paused: the overlay only
+                # shows while the bot is running. Withdraw (once) and
+                # skip tracking/drawing; the redraw loop keeps running
+                # so the overlay reappears promptly on resume. The
+                # bot starts paused, so it stays hidden until the
+                # first Resume with no extra log noise.
+                if self._tracking:
+                    self._tracking = False
+                    Console.log("Overlay: hidden (paused)")
+                try:
+                    self.top.withdraw()
+                except Exception:  # noqa: BLE001 - window may be going away
+                    pass
+                return
+            if (
+                self._redraw_count % _TRACK_EVERY_N_REDRAWS == 0
+                or not self._tracking
+            ):
+                # Re-acquire promptly when not tracking (startup,
+                # after a pause, after the client was lost) instead
+                # of waiting for the next even redraw; _track_window
+                # itself is a no-op when the rect is unchanged.
                 self._track_window()
             if (
                 self._tracking

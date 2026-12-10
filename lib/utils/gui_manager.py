@@ -342,6 +342,15 @@ class GUIManager:
                 self.checkbox_ring, self.option_vars[8], Config.setRing, "Ring"
             )
 
+        # Refresh the overlay's regions too: the locates above only
+        # cover enabled modules, but the overlay draws all six
+        # regions — re-locate them all so its boxes match the game
+        # after a reload (e.g. windows moved). Resets the retry
+        # budget so the 30 s retry cycle can run again.
+        if getattr(self, "overlay", None) is not None:
+            self._locate_attempts = 0
+            self._locate_regions_for_overlay()
+
         Console.log("Reload complete")
 
     def selectServer(self, value: StringVar | str):
