@@ -98,6 +98,37 @@ class GUIManager:
             *Config.getMonitorList(),
             command=self.selectMonitor,
         )
+        # Capture source (issue #27): "Screen" is the BitBlt path used
+        # on Pagodera; "OBS Virtual Camera" reads the game from OBS on
+        # official Tibia.com, where BattlEye blacks out screenshots.
+        self.capture_separator = ttk.Frame(
+            self.frame, height=10, width=10, style="Custom.TFrame"
+        )
+        self.capture_frame = ttk.Frame(self.frame, style="Custom.TFrame")
+        self.selected_capture = tk.StringVar(self.capture_frame)
+        self.selected_capture.set(
+            f"Capture: {Config.getCaptureSourceLabel()}"
+        )
+        self.dropdown_capture = ttk.OptionMenu(
+            self.capture_frame,
+            self.selected_capture,
+            f"Capture: {Config.getCaptureSourceLabel()}",
+            *Config.getCaptureSourceList(),
+            command=self.selectCapture,
+        )
+        self.capture_camera_separator = ttk.Frame(
+            self.capture_frame, height=10, width=8, style="Custom.TFrame"
+        )
+        self.obs_camera_label = ttk.Label(
+            self.capture_frame, text="Camera:"
+        )
+        self.obs_camera_var = tk.StringVar(self.capture_frame)
+        self.obs_camera_var.set(str(Config.getObsCameraIndex()))
+        self.entry_obs_camera = ttk.Entry(
+            self.capture_frame, textvariable=self.obs_camera_var, width=4
+        )
+        self.entry_obs_camera.bind("<Return>", self._onObsCameraIndex)
+        self.entry_obs_camera.bind("<FocusOut>", self._onObsCameraIndex)
         self.checkbox_separator2 = ttk.Frame(
             self.frame, height=10, width=10, style="Custom.TFrame"
         )
@@ -353,6 +384,42 @@ class GUIManager:
         Config.setMonitor(new_monitor)
         self.reload()
         Console.log(f"Monitor: {Config.getMonitor()}")
+
+    def selectCapture(self, value: StringVar | str):
+        # Takes effect on the next screenshot: ImageLocator reads the
+        # capture source on every call, so no reload or restart is
+        # needed. OBS Virtual Camera is usually index 1 when a real
+        # webcam is 0 — change the Camera field if it is not.
+        if isinstance(value, StringVar):
+            label = value.get()
+        else:
+            label = value
+        label = label.removeprefix("Capture: ")
+        new_source = Config.getCaptureSourceKey(label)
+        if new_source == Config.getCaptureSource():
+            return
+        Config.setCaptureSource(new_source)
+        Console.log(f"Capture: {Config.getCaptureSourceLabel()}")
+
+    def _onObsCameraIndex(self, event=None):
+        # Apply the camera index when the user presses Enter or leaves
+        # the field; revert to the current value on bad input.
+        raw = self.obs_camera_var.get().strip()
+        try:
+            value = int(raw)
+            if value < 0:
+                raise ValueError
+        except ValueError:
+            self.obs_camera_var.set(str(Config.getObsCameraIndex()))
+            Console.log(
+                f"Camera index: invalid ({raw!r}), "
+                f"kept {Config.getObsCameraIndex()}"
+            )
+            return
+        if value == Config.getObsCameraIndex():
+            return
+        Config.setObsCameraIndex(value)
+        Console.log(f"Camera index: {value}")
 
     def resetModuleCheckboxes(self):
         for var in self.option_vars:
@@ -618,7 +685,7 @@ class GUIManager:
         )
 
         self.rootWindow.title(uid)
-        self.rootWindow.geometry("382x388")
+        self.rootWindow.geometry("382x428")
         self.rootWindow.configure(bg="#f9f9f9")
         self.rootWindow.resizable(False, False)
         self.frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
@@ -639,6 +706,13 @@ class GUIManager:
         self.server_monitor_separator.pack(side=tk.LEFT)
         self.dropdown_monitor.configure(width=24)
         self.dropdown_monitor.pack(side=tk.LEFT)
+        self.capture_separator.pack()
+        self.capture_frame.pack(fill=tk.BOTH, expand=True)
+        self.dropdown_capture.configure(width=24)
+        self.dropdown_capture.pack(side=tk.LEFT)
+        self.capture_camera_separator.pack(side=tk.LEFT)
+        self.obs_camera_label.pack(side=tk.LEFT)
+        self.entry_obs_camera.pack(side=tk.LEFT)
         self.checkbox_separator2.pack()
         self.checkbox_frame2.pack(fill=tk.BOTH, expand=True)
         self.checkbox_walk.pack(side=tk.LEFT, padx=(0, 10))

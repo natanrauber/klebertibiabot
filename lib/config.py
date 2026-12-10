@@ -14,6 +14,17 @@ from lib.utils.keyboard import Key, KeyCode
 monitor: int = 0
 visible_taskbar: bool = False
 
+# Capture source ("screen" = BitBlt screenshots, "obs" = OBS Virtual Camera)
+capture_source: str = "screen"
+CAPTURE_SOURCE_OPTIONS: tuple[str, str] = ("screen", "obs")
+CAPTURE_SOURCE_LABELS: dict[str, str] = {
+    "screen": "Screen",
+    "obs": "OBS Virtual Camera",
+}
+
+# OBS Virtual Camera index (usually 1 when a real webcam is 0)
+obs_camera_index: int = 0
+
 # Server ("Tibia.com" = OT Server off, "Pagodera" = OT Server on)
 server: str = "Tibia.com"
 SERVER_OPTIONS: tuple[str, str] = ("Tibia.com", "Pagodera")
@@ -122,6 +133,55 @@ class Config:
         Console.log(f"Monitor position: {x},{y}")
         Console.log(f"Taskbar: {taskbar}")
         Console.log("--------------------")
+
+    # Capture source
+    @staticmethod
+    def getCaptureSource() -> str:
+        global capture_source
+        return capture_source
+
+    @staticmethod
+    def setCaptureSource(value: str):
+        global capture_source
+        if value not in CAPTURE_SOURCE_OPTIONS:
+            raise ValueError(
+                f"Unknown capture source: {value!r} "
+                f"(expected one of {CAPTURE_SOURCE_OPTIONS})"
+            )
+        capture_source = value
+
+    @staticmethod
+    def getCaptureSourceLabel() -> str:
+        return CAPTURE_SOURCE_LABELS[Config.getCaptureSource()]
+
+    @staticmethod
+    def getCaptureSourceList() -> list[str]:
+        return [
+            f"Capture: {CAPTURE_SOURCE_LABELS[s]}"
+            for s in CAPTURE_SOURCE_OPTIONS
+        ]
+
+    @staticmethod
+    def getCaptureSourceKey(label: str) -> str:
+        for key, name in CAPTURE_SOURCE_LABELS.items():
+            if name == label:
+                return key
+        raise ValueError(f"Unknown capture source: {label!r}")
+
+    @staticmethod
+    def getObsCameraIndex() -> int:
+        global obs_camera_index
+        return obs_camera_index
+
+    @staticmethod
+    def setObsCameraIndex(value: int):
+        global obs_camera_index
+        value = int(value)
+        if value < 0:
+            raise ValueError(
+                f"Unknown OBS camera index: {value!r} (expected >= 0)"
+            )
+        obs_camera_index = value
 
     # Server
     @staticmethod

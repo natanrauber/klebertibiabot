@@ -1,7 +1,6 @@
 import time
 from datetime import datetime
 
-import pyautogui
 from pyscreeze import Box
 
 from lib.config import ATTACK_KEY, STOP_ALL_ACTIONS_KEY
@@ -104,16 +103,20 @@ def hasTarget(frame=None, frame_origin=(0, 0)):
     global _target_pixel_y
     # frame is the current tick's battle strip (from capture_battle_frame).
     # Reading from it costs a memory lookup instead of a full-screen
-    # screenshot per call. Without a frame, fall back to a direct read.
+    # screenshot per call. Without a frame, fall back to a direct read
+    # through ImageLocator.read_pixel so the OBS capture source is
+    # honoured (pyautogui.pixel would read the real, black, screen).
     if frame is not None:
         _pixel = _frame_pixel(
             frame, frame_origin[0], frame_origin[1],
             _target_pixel_x, _target_pixel_y,
         )
         if _pixel is None:
-            _pixel = pyautogui.pixel(_target_pixel_x, _target_pixel_y)
+            _pixel = ImageLocator.read_pixel(_target_pixel_x, _target_pixel_y)
     else:
-        _pixel = pyautogui.pixel(_target_pixel_x, _target_pixel_y)
+        _pixel = ImageLocator.read_pixel(_target_pixel_x, _target_pixel_y)
+    if _pixel is None:
+        return False
     _hasTarget = _pixel[0] > 90 or _pixel[1] > 90
     if not _hasTarget:
         global _attack_start_time
