@@ -34,6 +34,7 @@ and do not return a score, so labels carry region/state names only.
 """
 
 import threading
+import time
 import tkinter as tk
 from ctypes import byref, c_int, sizeof, windll
 
@@ -50,6 +51,12 @@ _WDA_EXCLUDEFROMCAPTURE = 0x11
 # Redraw every 250 ms; re-track the Tibia window every 2nd redraw (500 ms).
 _REDRAW_MS = 250
 _TRACK_EVERY_N_REDRAWS = 2
+
+# Startup visibility marker: for the first seconds after creation, draw
+# a solid lime square + "OVERLAY" text in the client corner. It proves
+# the window itself composites on screen, even before any region is
+# located. Temporary by design — it disappears on its own.
+_STARTUP_MARKER_SECS = 5
 
 # Target marker: a small square centred on the target pixel.
 _TARGET_MARKER_HALF = 10
@@ -208,6 +215,10 @@ class Overlay:
         # Whether the Tibia client is currently found/tracked; drives
         # the "no regions located yet" label and the tracking logs.
         self._tracking = False
+        # Creation time (startup marker) and last logged live state
+        # (highlight count / viewable / geometry), for diagnostics.
+        self._created_at = time.monotonic()
+        self._last_state = None
         # Overlay top-left in virtual-screen coordinates; highlight
         # rects are screen coords, canvas coords subtract this origin.
         self._origin = (0, 0)
@@ -260,6 +271,20 @@ class Overlay:
                 win32con.GWL_EXSTYLE,
                 exstyle | win32con.WS_EX_TRANSPARENT | win32con.WS_EX_LAYERED,
             )
+            # Style changes via SetWindowLong only take effect after
+            # SetWindowPos with SWP_FRAMECHANGED; without it the
+            # layered/click-through style may never apply. Best effort:
+            # a failure here must not disable the overlay.
+            try:
+                win32gui.SetWindowPos(
+                    hwnd,
+                    win32con.HWND_TOPMOST,
+                    0, 0, 0, 0,
+                    win32con.SWP_NOMOVE | win32con.SWP_NOSIZE
+                    | win32con.SWP_FRAMECHANGED,
+                )
+            except Exception:  # noqa: BLE001 - style already applied, or not needed
+                pass
             # Exclude from screen captures (Windows 10 2004+). Returns
             # nonzero on success; 0 (or a missing export on older
             # Windows) means the overlay would appear in screenshots.
@@ -339,6 +364,40 @@ class Overlay:
                     fill="#76ff03", anchor="nw",
                     font=("TkDefaultFont", 10, "bold"),
                 )
+            if (
+                self._tracking
+                and time.monotonic() - self._created_at < _STARTUP_MARKER_SECS
+            ):
+                # Startup visibility marker (temporary): a solid square
+                # + label in the client corner. If this shows, the
+                # window composites fine and any missing boxes are a
+                # content/coordinates problem; if it does not show, the
+                # window itself is not reaching the screen.
+                self.canvas.create_rectangle(
+                    4, 4, 44, 44, fill="#76ff03", outline="",
+                )
+                self.canvas.create_text(
+                    50, 4,
+                    text="OVERLAY", fill="#76ff03", anchor="nw",
+                    font=("TkDefaultFont", 10, "bold"),
+                )
+            # Live-state diagnostic, logged only when it changes: how
+            # many boxes are drawn, whether Tk thinks the window is
+            # viewable, and its real geometry. This is what tells a
+            # "window not compositing" failure apart from an "empty
+            # content" one.
+            state = (
+                len(highlights),
+                self.top.winfo_viewable(),
+                self.top.winfo_geometry(),
+            )
+            if state != self._last_state:
+                self._last_state = state
+                Console.log(
+                    "Overlay: drawing "
+                    f"{state[0]} boxes, viewable={state[1]}, "
+                    f"geometry={state[2]}"
+                )
         except Exception as exc:  # noqa: BLE001 - overlay must never break the GUI
             Console.log(f"Overlay: redraw failed ({exc})")
         finally:
@@ -370,7 +429,8 @@ class Overlay:
             self._tracking = True
             Console.log(
                 "Overlay: tracking Tibia "
-                f"({int(right - left)}x{int(bottom - top)})"
+                f"({int(right - left)}x{int(bottom - top)} "
+                f"at {int(left)},{int(top)})"
             )
         self.top.geometry(
             f"{int(right - left)}x{int(bottom - top)}+{int(left)}+{int(top)}"
