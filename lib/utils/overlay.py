@@ -36,7 +36,7 @@ and do not return a score, so labels carry region/state names only.
 import threading
 import time
 import tkinter as tk
-from ctypes import byref, c_int, c_uint, sizeof, windll
+from ctypes import byref, c_int, c_uint, c_void_p, POINTER, sizeof, windll
 
 import win32con
 import win32gui
@@ -50,6 +50,33 @@ from lib.utils.status import Status
 _WDA_EXCLUDEFROMCAPTURE = 0x11
 # SetLayeredWindowAttributes flag: use a colour key (transparent colour).
 _LWA_COLORKEY = 0x1
+
+# Declare the affinity functions' signatures explicitly: the HWND is
+# a 64-bit handle, so it must be passed as a pointer (c_void_p), not
+# as the 32-bit c_int ctypes assumes without argtypes — otherwise a
+# large HWND is truncated and both calls fail with
+# ERROR_INVALID_WINDOW_HANDLE (1400). Best effort (old Windows
+# without the export, or the stubbed windll in tests, just skips).
+try:
+    windll.user32.SetWindowDisplayAffinity.argtypes = [
+        c_void_p, c_uint,
+    ]
+    windll.user32.SetWindowDisplayAffinity.restype = c_int
+    windll.user32.GetWindowDisplayAffinity.argtypes = [
+        c_void_p, POINTER(c_uint),
+    ]
+    windll.user32.GetWindowDisplayAffinity.restype = c_int
+except Exception:  # noqa: BLE001 - export missing; calls use defaults
+    pass
+
+
+def _win32_last_error():
+    """Best-effort GetLastError for the affinity calls (0 when the
+    error could not be read, e.g. in the stubbed test windll)."""
+    try:
+        return windll.kernel32.GetLastError()
+    except Exception:  # noqa: BLE001 - kernel32 unavailable in stubs
+        return 0
 
 # Redraw every 250 ms; re-track the Tibia window every 2nd redraw (500 ms).
 _REDRAW_MS = 250
@@ -462,11 +489,17 @@ class Overlay:
                 # Re-apply the capture exclusion too: it can be lost
                 # when the window is hidden/shown, and a visible
                 # overlay in the bot's screenshots breaks the
-                # actions. Logs only when it was lost.
-                try:
-                    self._ensure_capture_exclusion(self.top.winfo_id())
-                except Exception:  # noqa: BLE001 - best effort only
-                    pass
+                # actions. If it cannot be restored, disable the
+                # overlay instead of polluting the screenshots.
+                # Logs only when it was lost.
+                if not self._ensure_capture_exclusion(
+                    self.top.winfo_id()
+                ):
+                    self._disable(
+                        "Overlay: disabled — capture exclusion cannot "
+                        "be maintained, screenshots must stay clean"
+                    )
+                    return
                 try:
                     win32gui.SetWindowPos(
                         self.top.winfo_id(),
@@ -587,8 +620,26 @@ class Overlay:
         except Exception:  # noqa: BLE001 - best effort only
             pass
         if not initial:
-            Console.log("Overlay: capture exclusion re-apply failed")
+            err = _win32_last_error()
+            suffix = f" (error {err})" if err else ""
+            Console.log(
+                f"Overlay: capture exclusion re-apply failed{suffix}"
+            )
         return False
+
+    def _disable(self, message):
+        """Disable the overlay (hide it and stop the redraw loop)
+        when the capture exclusion cannot be maintained: a visible
+        overlay in the bot's screenshots breaks the actions, and
+        working actions matter more than the overlay. Logs why."""
+        Console.log(message)
+        self.enabled = False
+        if Overlay.instance is self:
+            Overlay.instance = None
+        try:
+            self.top.withdraw()
+        except Exception:  # noqa: BLE001 - window may be going away
+            pass
 
     def _clear_tibia_topmost(self, hwnd):
         """Remove the topmost flag from the Tibia window if our old
@@ -646,6 +697,17 @@ class Overlay:
             # Z-order or transparency. Re-applying them every 500 ms
             # forced the window to recompose and made it flash.
             return
+        # First make sure the capture exclusion is in effect: if it
+        # cannot be applied, the overlay would pollute the bot's
+        # screenshots and break the actions, so disable it instead
+        # of showing it. NOTE the HWND: the OVERLAY's own id, not
+        # the Tibia window's.
+        if not self._ensure_capture_exclusion(self.top.winfo_id()):
+            self._disable(
+                "Overlay: disabled — capture exclusion cannot be "
+                "maintained, screenshots must stay clean"
+            )
+            return
         self._rect = rect
         self._origin = (rect[0], rect[1])
         if not self._tracking:
@@ -674,16 +736,6 @@ class Overlay:
         try:
             self.top.attributes("-transparentcolor", "black")
         except Exception:  # noqa: BLE001 - transparency is cosmetic
-            pass
-        # Re-apply the capture exclusion on (re)acquisition:
-        # hiding/showing the window (pause/resume) or changing its
-        # style can lose it, and a visible overlay in the bot's
-        # screenshots breaks the actions. NOTE the HWND: the
-        # OVERLAY's own id, not the Tibia window's. Best effort;
-        # logs only when it was lost.
-        try:
-            self._ensure_capture_exclusion(self.top.winfo_id())
-        except Exception:  # noqa: BLE001 - best effort only
             pass
         try:
             win32gui.SetWindowPos(
