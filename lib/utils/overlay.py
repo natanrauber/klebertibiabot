@@ -152,20 +152,36 @@ def build_highlights(has_target, is_attacking):
 
 
 def _find_tibia_window():
-    """HWND of the Tibia client, found the same way
-    WindowManager._find_window does: the first visible window whose
-    title starts with "Tibia". This only locates the window rectangle
-    for positioning the overlay; it does not touch the game process."""
+    """HWND of the Tibia client: the first visible window whose title
+    starts with "Tibia". This only locates the window rectangle for
+    positioning the overlay; it does not touch the game process.
+
+    NOTE — pywin32 gotcha, hit on Windows 2026-12-09: returning False
+    from the EnumWindows callback to stop early makes EnumWindows
+    return 0, and pywin32 raises pywintypes.error (0, 'EnumWindows',
+    'No error message is available') even though the window WAS found.
+    So the callback always returns True (full enumeration is cheap)
+    and the EnumWindows call itself is guarded: any failure degrades
+    to "client not found" instead of raising into the tkinter main
+    loop. WindowManager._find_window has the same early-stop shape,
+    but its callers already catch the exception; the overlay cannot
+    rely on that, because an exception here kills the redraw loop.
+    """
     found = []
 
     def _enum(hwnd, _):
-        if win32gui.IsWindowVisible(hwnd):
-            if win32gui.GetWindowText(hwnd).startswith("Tibia"):
-                found.append(hwnd)
-                return False
+        try:
+            if win32gui.IsWindowVisible(hwnd):
+                if win32gui.GetWindowText(hwnd).startswith("Tibia"):
+                    found.append(hwnd)
+        except Exception:  # noqa: BLE001 - window may vanish mid-enumeration
+            pass
         return True
 
-    win32gui.EnumWindows(_enum, None)
+    try:
+        win32gui.EnumWindows(_enum, None)
+    except Exception:  # noqa: BLE001 - transient failure = client not found
+        pass
     return found[0] if found else None
 
 
@@ -274,25 +290,36 @@ class Overlay:
             self._after_id = self.root.after(_REDRAW_MS, self._redraw)
 
     def _redraw(self):
-        # Runs on the tkinter main thread only.
-        self._redraw_count += 1
-        if self._redraw_count % _TRACK_EVERY_N_REDRAWS == 0:
-            self._track_window()
-        with self._lock:
-            highlights = list(self._highlights)
-        ox, oy = self._origin
-        self.canvas.delete("all")
-        for label, (x1, y1, x2, y2), colour in highlights:
-            self.canvas.create_rectangle(
-                x1 - ox, y1 - oy, x2 - ox, y2 - oy,
-                outline=colour, width=2,
-            )
-            self.canvas.create_text(
-                x1 - ox + 2, y1 - oy - 4,
-                text=label, fill=colour, anchor="sw",
-                font=("TkDefaultFont", 10, "bold"),
-            )
-        self._schedule_redraw()
+        # Runs on the tkinter main thread only. The next redraw is
+        # scheduled in a finally: a transient failure (e.g. the Tibia
+        # window vanishing mid-tracking) must never kill the loop or
+        # raise into tkinter. Failures are logged once (Console.log
+        # dedupes repeats) and the loop carries on.
+        try:
+            self._redraw_count += 1
+            if self._redraw_count % _TRACK_EVERY_N_REDRAWS == 0:
+                self._track_window()
+            with self._lock:
+                highlights = list(self._highlights)
+            ox, oy = self._origin
+            self.canvas.delete("all")
+            for label, (x1, y1, x2, y2), colour in highlights:
+                self.canvas.create_rectangle(
+                    x1 - ox, y1 - oy, x2 - ox, y2 - oy,
+                    outline=colour, width=2,
+                )
+                self.canvas.create_text(
+                    x1 - ox + 2, y1 - oy - 4,
+                    text=label, fill=colour, anchor="sw",
+                    font=("TkDefaultFont", 10, "bold"),
+                )
+        except Exception as exc:  # noqa: BLE001 - overlay must never break the GUI
+            Console.log(f"Overlay: redraw failed ({exc})")
+        finally:
+            try:
+                self._schedule_redraw()
+            except Exception:  # noqa: BLE001 - root may be going away
+                pass
 
     def _track_window(self):
         """Position/resize the overlay to the Tibia client rect so it
