@@ -1,7 +1,13 @@
 import time
 
 from lib.config import MAX_CLEANER_AMOUNT, Config
-from lib.modules.attack import attack, hasTarget, isAttackEnabled, isAttacking
+from lib.modules.attack import (
+    attack,
+    capture_battle_frame,
+    hasTarget,
+    isAttackEnabled,
+    isAttacking,
+)
 from lib.modules.clean import Cleaner, cleanerAmount
 from lib.modules.heal import Healer
 from lib.modules.loot import hasLoot, loot
@@ -44,11 +50,40 @@ def executeAction() -> None:
             cleaner.daemon = True
             cleaner.start()
 
-    if Config.getLoot() and hasLoot() and not isAttacking():
+    # One fresh battle frame per tick, shared by the state checks below.
+    # The frame is a narrow strip of the battle window, captured once on
+    # first use in this tick and discarded when executeAction returns, so
+    # no check ever reads a frame from a previous tick. hasTarget is
+    # computed once per tick and reused (it was called twice per tick).
+    _battle_frame = None
+    _frame_origin = (0, 0)
+    _target_known = False
+    _target = False
+
+    def _frame():
+        nonlocal _battle_frame, _frame_origin
+        if _battle_frame is None:
+            _battle_frame, _ox, _oy = capture_battle_frame()
+            _frame_origin = (_ox, _oy)
+        return _battle_frame, _frame_origin
+
+    def _has_target():
+        nonlocal _target_known, _target
+        if not _target_known:
+            _f, _o = _frame()
+            _target = hasTarget(frame=_f, frame_origin=_o)
+            _target_known = True
+        return _target
+
+    def _is_attacking():
+        _f, _o = _frame()
+        return isAttacking(frame=_f, frame_origin=_o)
+
+    if Config.getLoot() and hasLoot() and not _is_attacking():
         return loot()
 
-    if Config.getAttack() and isAttackEnabled() and hasTarget():
-        if isAttacking():
+    if Config.getAttack() and isAttackEnabled() and _has_target():
+        if _is_attacking():
             if Config.getStrike() and not Strike.onCooldown():
                 return Strike.use()
         else:
@@ -56,7 +91,7 @@ def executeAction() -> None:
                 return attack()
 
     if Config.getWalk() and not walkOnCooldown():
-        if Config.getAttack() and hasTarget():
+        if Config.getAttack() and _has_target():
             return
         if Config.getLoot() and hasLoot():
             return

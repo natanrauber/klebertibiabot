@@ -160,12 +160,14 @@ class GameUI:
         global game_window
         global center_sqm
         try:
-            _box1 = ImageLocator.get_pos(_local_chat())
-            _box2 = ImageLocator.get_pos(_store_button1())
+            # One screenshot for all template matches in this locate.
+            shot = ImageLocator.screenshot_bgr()
+            _box1 = ImageLocator.get_pos(_local_chat(), screenshot=shot)
+            _box2 = ImageLocator.get_pos(_store_button1(), screenshot=shot)
             if not isinstance(_box2, Box):
-                _box2 = ImageLocator.get_pos(_store_button2())
+                _box2 = ImageLocator.get_pos(_store_button2(), screenshot=shot)
             if not isinstance(_box2, Box):
-                _box2 = ImageLocator.get_pos(_store_button3())
+                _box2 = ImageLocator.get_pos(_store_button3(), screenshot=shot)
             if isinstance(_box1, Box) and isinstance(_box2, Box):
                 _box1 = Box(_box1.left - 13, _box1.top - 84, 50, 50)
                 _box2 = Box(_box2.left - 13, _box2.top + 23, 50, 50)
@@ -253,9 +255,11 @@ class GameUI:
     def locateHealthBar():
         global health_bar
         try:
+            # One screenshot for all health templates in this locate.
+            shot = ImageLocator.screenshot_bgr()
             _box: Optional[Box] = None
             for i in _health_bar_list():
-                _box = ImageLocator.get_pos(i)
+                _box = ImageLocator.get_pos(i, screenshot=shot)
                 if isinstance(_box, Box):
                     break
             if isinstance(_box, Box):
