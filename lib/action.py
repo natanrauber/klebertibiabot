@@ -53,12 +53,15 @@ def executeAction() -> None:
     # One fresh battle frame per tick, shared by the state checks below.
     # The frame is a narrow strip of the battle window, captured once on
     # first use in this tick and discarded when executeAction returns, so
-    # no check ever reads a frame from a previous tick. hasTarget is
-    # computed once per tick and reused (it was called twice per tick).
+    # no check ever reads a frame from a previous tick. hasTarget and
+    # isAttacking are each computed once per tick and reused (both were
+    # called twice per tick before).
     _battle_frame = None
     _frame_origin = (0, 0)
     _target_known = False
     _target = False
+    _attacking_known = False
+    _attacking = False
 
     def _frame():
         nonlocal _battle_frame, _frame_origin
@@ -76,8 +79,12 @@ def executeAction() -> None:
         return _target
 
     def _is_attacking():
-        _f, _o = _frame()
-        return isAttacking(frame=_f, frame_origin=_o)
+        nonlocal _attacking_known, _attacking
+        if not _attacking_known:
+            _f, _o = _frame()
+            _attacking = isAttacking(frame=_f, frame_origin=_o)
+            _attacking_known = True
+        return _attacking
 
     if Config.getLoot() and hasLoot() and not _is_attacking():
         return loot()
