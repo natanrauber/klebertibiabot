@@ -1,0 +1,336 @@
+"""Computer-vision overlay: draw bounding boxes + labels over the Tibia
+client, in the style of object-detection overlays (coloured box + text
+label per region). It highlights what the bot already detects: the GameUI
+regions (game window, battle window, health bar, stats window, map, ring
+slot, containers) and the current combat state (TARGET / ATTACKING marker
+in the battle window).
+
+SAFETY — BattlEye (official Tibia.com servers run BattlEye):
+This overlay NEVER injects into, hooks, subclasses, or reads memory of
+the Tibia process. No ReadProcessMemory, no DLL injection, no hooks, no
+interaction with the game process at all. It only reads screen pixels
+(the same pyautogui screenshots the bot already takes) and draws on its
+own separate tkinter window that floats above the client. BattlEye scans
+for process manipulation; this module does none of it.
+
+SAFETY — screenshots (the bot's template matching must not see the
+overlay): the overlay window is excluded from screen captures with the
+Windows API SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)
+(Windows 10 2004+). If that call is unavailable or fails, the overlay
+logs a clear warning and disables itself instead of risking polluting
+the bot's screenshots and breaking template matching.
+
+THREADING: the tick loop (executeAction) never blocks on drawing and
+never calls tkinter. It only pushes a cheap snapshot (a list of
+(label, rect, colour) tuples) into a lock-protected slot. The tkinter
+main thread redraws from that snapshot on a throttled after() callback
+(every 250 ms) and re-tracks the Tibia window position every ~500 ms.
+
+NO CONFIDENCE NUMBERS: the bot's template matches use a 0.9 threshold
+and do not return a score, so labels carry region/state names only.
+"""
+
+import threading
+import tkinter as tk
+from ctypes import byref, c_int, sizeof, windll
+
+import win32con
+import win32gui
+
+from lib.config import Config
+from lib.utils.console import Console
+from lib.utils.interface import GameUI
+
+# SetWindowDisplayAffinity display-affinity values (winuser.h).
+# WDA_EXCLUDEFROMCAPTURE (0x11) keeps the window out of screen captures.
+_WDA_EXCLUDEFROMCAPTURE = 0x11
+
+# Redraw every 250 ms; re-track the Tibia window every 2nd redraw (500 ms).
+_REDRAW_MS = 250
+_TRACK_EVERY_N_REDRAWS = 2
+
+# Target marker: a small square centred on the target pixel.
+_TARGET_MARKER_HALF = 10
+# Target pixel offsets inside the battle window (see lib/modules/attack.py:
+# hasTarget reads battle.left + 26, battle.top + 32).
+_TARGET_PIXEL_DX = 26
+_TARGET_PIXEL_DY = 32
+
+# Distinct colours per region (high contrast on the game).
+REGION_COLOURS = {
+    "Game": "#00e676",       # green
+    "Battle": "#ff00ff",     # magenta
+    "Health": "#ff5252",     # red
+    "Stats": "#00e5ff",      # cyan
+    "Map": "#448aff",        # blue
+    "Ring": "#ff9100",       # orange
+    "Container": "#ffea00",  # yellow
+}
+TARGET_COLOUR = "#76ff03"     # lime
+ATTACKING_COLOUR = "#ff1744"  # bright red
+
+
+def box_to_rect(box):
+    """(x1, y1, x2, y2) screen rect for a GameUI Box.
+
+    NOTE — Box quirk, verified against the GameUI locate methods: it is
+    true that ImageLocator.get_pos returns Box(left, top, right, bottom),
+    i.e. its width/height fields hold right/bottom coordinates. But the
+    GameUI globals are NOT raw get_pos results — every locate method
+    rebuilds a proper Box(left, top, width, height):
+      * locate_window / locate_all_windows build
+        Box(header.left, header.top,
+            footer.left + footer.width - header.left,
+            footer.top + footer.height - header.top)
+        where footer is a real pyautogui Box, so the 3rd/4th args are
+        true width/height;
+      * locateStatsWindow builds Box(..., 108, 13),
+        locateRingSlot Box(..., 34, 34),
+        locateHealthBar Box(..., 269, 16),
+        locateMap Box(..., 106, 109);
+      * locateGameWindow builds Box(_box1.left, _box2.top, width, height)
+        from computed dimensions.
+    The GameUI boxes are also passed as screenshot regions (where
+    width/height are dimensions), so here width/height ARE real
+    dimensions and the rect is (left, top, left+width, top+height).
+    Treating them as right/bottom would draw the boxes far too large.
+    Do not "fix" the get_pos quirk here; just draw correctly given it.
+    """
+    return (
+        int(box.left),
+        int(box.top),
+        int(box.left + box.width),
+        int(box.top + box.height),
+    )
+
+
+def build_highlights(has_target, is_attacking):
+    """Highlight list for the current tick: one (label, rect, colour)
+    tuple per located GameUI region, plus the combat marker.
+
+    Only regions that are actually located (non-zero size) are included.
+    The marker is drawn at the target pixel in the battle window and is
+    labelled TARGET, or ATTACKING (different colour) while attacking.
+    No confidence numbers: the bot's matches use a 0.9 threshold and
+    return no score.
+    """
+    highlights = []
+
+    def _add(label, box, colour):
+        if box is None:
+            return
+        if box.width <= 0 or box.height <= 0:
+            return
+        highlights.append((label, box_to_rect(box), colour))
+
+    _add("Game", GameUI.getGameWindow(), REGION_COLOURS["Game"])
+    _add("Battle", GameUI.getBattleWindow(), REGION_COLOURS["Battle"])
+    _add("Health", GameUI.getHealthBar(), REGION_COLOURS["Health"])
+    _add("Stats", GameUI.getStatsWindow(), REGION_COLOURS["Stats"])
+    _add("Map", GameUI.getMap(), REGION_COLOURS["Map"])
+    _add("Ring", GameUI.getRingSlot(), REGION_COLOURS["Ring"])
+    containers = GameUI.getContainerWindows()
+    for i, box in enumerate(containers or []):
+        label = f"Container {i + 1}" if len(containers) > 1 else "Container"
+        _add(label, box, REGION_COLOURS["Container"])
+
+    battle = GameUI.getBattleWindow()
+    if battle is not None and battle.width > 0 and battle.height > 0:
+        if is_attacking:
+            label, colour = "ATTACKING", ATTACKING_COLOUR
+        elif has_target:
+            label, colour = "TARGET", TARGET_COLOUR
+        else:
+            label = None
+        if label is not None:
+            tx = int(battle.left) + _TARGET_PIXEL_DX
+            ty = int(battle.top) + _TARGET_PIXEL_DY
+            h = _TARGET_MARKER_HALF
+            highlights.append(
+                (label, (tx - h, ty - h, tx + h, ty + h), colour)
+            )
+    return highlights
+
+
+def _find_tibia_window():
+    """HWND of the Tibia client, found the same way
+    WindowManager._find_window does: the first visible window whose
+    title starts with "Tibia". This only locates the window rectangle
+    for positioning the overlay; it does not touch the game process."""
+    found = []
+
+    def _enum(hwnd, _):
+        if win32gui.IsWindowVisible(hwnd):
+            if win32gui.GetWindowText(hwnd).startswith("Tibia"):
+                found.append(hwnd)
+                return False
+        return True
+
+    win32gui.EnumWindows(_enum, None)
+    return found[0] if found else None
+
+
+class Overlay:
+    """The overlay window. Created on the tkinter main thread by the GUI
+    toggle; the tick thread only calls set_highlights() / push via the
+    module-level helpers, which never touch tkinter."""
+
+    # The live instance, if any (set by __init__, cleared by destroy).
+    instance = None
+
+    def __init__(self, root):
+        self.root = root
+        self.enabled = False
+        self.available = False
+        self._lock = threading.Lock()
+        self._highlights = []
+        self._after_id = None
+        self._redraw_count = 0
+        # Overlay top-left in virtual-screen coordinates; highlight
+        # rects are screen coords, canvas coords subtract this origin.
+        self._origin = (0, 0)
+
+        self.top = tk.Toplevel(root)
+        self.top.overrideredirect(True)  # borderless
+        self.top.attributes("-topmost", True)  # always on top
+        # Transparent background: only the drawn boxes/labels show.
+        self.top.configure(bg="black")
+        try:
+            self.top.attributes("-transparentcolor", "black")
+        except Exception:  # noqa: BLE001 - transparency is cosmetic
+            pass
+        self.canvas = tk.Canvas(
+            self.top, bg="black", highlightthickness=0
+        )
+        self.canvas.pack(fill=tk.BOTH, expand=True)
+
+        if not self._setup_window():
+            # SetWindowDisplayAffinity unavailable/failed: never risk
+            # polluting the bot's screenshots. Disable, don't draw.
+            Console.log(
+                "Overlay: SetWindowDisplayAffinity unavailable, "
+                "overlay disabled (screenshots must stay clean)"
+            )
+            try:
+                self.top.destroy()
+            except Exception:  # noqa: BLE001 - window is being torn down
+                pass
+            return
+
+        self.available = True
+        self.enabled = True
+        Overlay.instance = self
+        # Hidden until the Tibia client is found and tracked.
+        self.top.withdraw()
+        self._schedule_redraw()
+
+    def _setup_window(self):
+        """Click-through + excluded from captures. Returns False when the
+        capture exclusion cannot be applied, so the caller disables the
+        overlay instead of drawing over the bot's screenshots."""
+        try:
+            hwnd = self.top.winfo_id()
+            # Click-through (WS_EX_TRANSPARENT) + layered, so mouse
+            # clicks pass through the overlay to the game below it.
+            exstyle = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
+            win32gui.SetWindowLong(
+                hwnd,
+                win32con.GWL_EXSTYLE,
+                exstyle | win32con.WS_EX_TRANSPARENT | win32con.WS_EX_LAYERED,
+            )
+            # Exclude from screen captures (Windows 10 2004+). Returns
+            # nonzero on success; 0 (or a missing export on older
+            # Windows) means the overlay would appear in screenshots.
+            result = windll.user32.SetWindowDisplayAffinity(
+                hwnd, _WDA_EXCLUDEFROMCAPTURE
+            )
+            return bool(result)
+        except Exception:  # noqa: BLE001 - any failure disables overlay
+            return False
+
+    def set_highlights(self, highlights):
+        """Thread-safe snapshot update from the tick thread. Only copies
+        the list; no tkinter calls here."""
+        with self._lock:
+            self._highlights = list(highlights)
+
+    def destroy(self):
+        self.enabled = False
+        if self._after_id is not None:
+            try:
+                self.root.after_cancel(self._after_id)
+            except Exception:  # noqa: BLE001 - root may be going away
+                pass
+            self._after_id = None
+        try:
+            self.top.destroy()
+        except Exception:  # noqa: BLE001 - window may already be gone
+            pass
+        if Overlay.instance is self:
+            Overlay.instance = None
+
+    def _schedule_redraw(self):
+        if self.enabled:
+            self._after_id = self.root.after(_REDRAW_MS, self._redraw)
+
+    def _redraw(self):
+        # Runs on the tkinter main thread only.
+        self._redraw_count += 1
+        if self._redraw_count % _TRACK_EVERY_N_REDRAWS == 0:
+            self._track_window()
+        with self._lock:
+            highlights = list(self._highlights)
+        ox, oy = self._origin
+        self.canvas.delete("all")
+        for label, (x1, y1, x2, y2), colour in highlights:
+            self.canvas.create_rectangle(
+                x1 - ox, y1 - oy, x2 - ox, y2 - oy,
+                outline=colour, width=2,
+            )
+            self.canvas.create_text(
+                x1 - ox + 2, y1 - oy - 4,
+                text=label, fill=colour, anchor="sw",
+                font=("TkDefaultFont", 10, "bold"),
+            )
+        self._schedule_redraw()
+
+    def _track_window(self):
+        """Position/resize the overlay to the Tibia client rect so it
+        follows the client if it moves. Hidden while the client is not
+        found."""
+        hwnd = _find_tibia_window()
+        if hwnd is None:
+            try:
+                self.top.withdraw()
+            except Exception:  # noqa: BLE001 - window may be going away
+                pass
+            return
+        try:
+            left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+        except Exception:  # noqa: BLE001 - client may have just closed
+            return
+        self._origin = (int(left), int(top))
+        self.top.geometry(
+            f"{int(right - left)}x{int(bottom - top)}+{int(left)}+{int(top)}"
+        )
+        try:
+            self.top.deiconify()
+        except Exception:  # noqa: BLE001 - window may be going away
+            pass
+
+
+def push_highlights(highlights):
+    """Thread-safe push from the tick loop. No-op when the overlay is
+    off or unavailable; never blocks and never touches tkinter."""
+    inst = Overlay.instance
+    if inst is not None and inst.enabled:
+        inst.set_highlights(highlights)
+
+
+def build_and_push_highlights(has_target, is_attacking):
+    """Build the highlight list from the current GameUI regions + combat
+    state and push it to the overlay (no-op when the overlay is off).
+    Cheap: reads only the already-located GameUI globals, no screenshots."""
+    if not Config.getOverlay():
+        return
+    push_highlights(build_highlights(has_target, is_attacking))

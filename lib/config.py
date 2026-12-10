@@ -67,6 +67,10 @@ DESTROY: bool = False
 DESTROY_KEY: Key | KeyCode = Key.f4
 
 
+# Overlay (CV highlights over the Tibia client)
+overlay: bool = False
+
+
 class Config:
     # Screen
     @staticmethod
@@ -346,3 +350,15 @@ class Config:
         if Config.getUtura():
             return True
         return False
+
+    # Overlay (CV highlights over the Tibia client; default off so normal
+    # operation and performance are unaffected)
+    @staticmethod
+    def getOverlay() -> bool:
+        global overlay
+        return overlay
+
+    @staticmethod
+    def setOverlay(value: bool):
+        global overlay
+        overlay = value
