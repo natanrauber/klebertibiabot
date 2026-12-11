@@ -20,6 +20,22 @@ class Mouse:
         return Mouse._lock
 
     @staticmethod
+    def wait_for_unlock(timeout: float = 15.0, interval: float = 0.1) -> bool:
+        """Wait (bounded) for the mouse lock to be released.
+
+        Polls every `interval` seconds for up to `timeout` seconds.
+        Returns True if the lock is free, False if it is still held
+        after the timeout. Bounded so a stuck lock degrades gracefully
+        instead of recursing until RecursionError kills the thread.
+        """
+        attempts = max(1, int(timeout / interval))
+        for _ in range(attempts):
+            if not Mouse.is_locked():
+                return True
+            time.sleep(interval)
+        return not Mouse.is_locked()
+
+    @staticmethod
     def lock(value: bool) -> None:
         Mouse._lock = value
         windll.user32.BlockInput(value)

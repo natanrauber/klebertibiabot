@@ -22,9 +22,9 @@ def setHasLoot(value: bool):
 
 
 def loot() -> None:
-    if Mouse.is_locked():
-        time.sleep(0.1)
-        return loot()
+    if not Mouse.wait_for_unlock():
+        Console.log("loot skipped: mouse lock not released in time")
+        return
     Console.log("looting...")
     Mouse.lock(True)
     _initPos = Mouse.get_pos()
