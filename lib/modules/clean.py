@@ -33,9 +33,9 @@ def _lockDrop(value: bool):
 
 
 def _drop(box: Box) -> None:
-    if Mouse.is_locked():
-        time.sleep(0.1)
-        return _drop(box)
+    if not Mouse.wait_for_unlock():
+        Console.log("drop skipped: mouse lock not released in time")
+        return
     Mouse.lock(True)
     _initPos: tuple[Any, Any] = Mouse.get_pos()
     Mouse.press_left((box.left + 16, box.top + 16))

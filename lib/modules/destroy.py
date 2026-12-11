@@ -52,9 +52,9 @@ def destroy():
 
 
 def _move(box: Box) -> None:
-    if Mouse.is_locked():
-        time.sleep(0.1)
-        return _move(box)
+    if not Mouse.wait_for_unlock():
+        Console.log("move skipped: mouse lock not released in time")
+        return
     Keyboard.press(STOP_ALL_ACTIONS_KEY)
     time.sleep(0.5)
     Mouse.lock(True)
@@ -66,9 +66,9 @@ def _move(box: Box) -> None:
 
 
 def _doDestroy(box: Box) -> None:
-    if Mouse.is_locked():
-        time.sleep(0.1)
-        return _doDestroy(box)
+    if not Mouse.wait_for_unlock():
+        Console.log("destroy skipped: mouse lock not released in time")
+        return
     Keyboard.press(STOP_ALL_ACTIONS_KEY)
     time.sleep(0.5)
     Mouse.lock(True)
