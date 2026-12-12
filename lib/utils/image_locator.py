@@ -207,7 +207,14 @@ class ImageLocator:
             return None
         try:
             footer = None
-            for i in range(int(Config.getMonitorHeight() - header.top) // 100):
+            # header.top is a virtual-screen coordinate, so the space
+            # below it runs to the monitor's bottom edge
+            # (getMonitorY() + getMonitorHeight()), not to
+            # getMonitorHeight() alone.
+            remaining_height = (
+                Config.getMonitorY() + Config.getMonitorHeight() - header.top
+            )
+            for i in range(int(remaining_height) // 100):
                 region = Box(
                     header.left,
                     header.top,
@@ -222,7 +229,7 @@ class ImageLocator:
                     header.left,
                     header.top,
                     header.width,
-                    Config.getMonitorHeight() - header.top,
+                    remaining_height,
                 )
                 footer = ImageLocator.get_pos_on_region(footer_image, region)
             if footer is None:
@@ -249,9 +256,14 @@ class ImageLocator:
         try:
             for header in ImageLocator.get_all_pos(header_image):
                 footer: Optional[Box] = None
-                for i in range(
-                    int(Config.getMonitorHeight() - header.top) // 100,
-                ):
+                # See locate_window: header.top is virtual-screen, so
+                # measure to the monitor's bottom edge.
+                remaining_height = (
+                    Config.getMonitorY()
+                    + Config.getMonitorHeight()
+                    - header.top
+                )
+                for i in range(int(remaining_height) // 100):
                     region = Box(
                         header.left,
                         header.top,
@@ -269,7 +281,7 @@ class ImageLocator:
                         header.left,
                         header.top,
                         header.width,
-                        Config.getMonitorHeight() - header.top,
+                        remaining_height,
                     )
                     footer = ImageLocator.get_pos_on_region(
                         footer_image,
