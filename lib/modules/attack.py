@@ -15,7 +15,9 @@ from lib.utils.status import Status
 _enabled = True  # local controller, keep this on
 _target_pixel_x: int
 _target_pixel_y: int
-_attack_start_time = datetime.now()
+# None means no attack is in progress. (A datetime(1, 1, 1) sentinel made
+# elapsed-time checks depend on the wall-clock time of day.)
+_attack_start_time = None
 
 # Width of the battle strip captured per tick. hasTarget reads the pixel at
 # battle.left + 26 and isAttacking reads the column at battle.left + 22,
@@ -117,11 +119,12 @@ def hasTarget(frame=None, frame_origin=(0, 0)):
     _hasTarget = _pixel[0] > 90 or _pixel[1] > 90
     if not _hasTarget:
         global _attack_start_time
-        _attack_start_time = datetime(1, 1, 1)
+        _attack_start_time = None
         return False
-    time = datetime.now() - _attack_start_time
-    if time.seconds > 20 and time.seconds < 40:
-        return False
+    if _attack_start_time is not None:
+        elapsed = (datetime.now() - _attack_start_time).total_seconds()
+        if 20 < elapsed < 40:
+            return False
     return True
 
 
@@ -136,7 +139,10 @@ def isAttacking(frame=None, frame_origin=(0, 0)):
         if frame is None:
             return False
     for _ in range(2):
-        if (datetime.now() - _attack_start_time).seconds > 20:
+        if (
+            _attack_start_time is None
+            or (datetime.now() - _attack_start_time).total_seconds() > 20
+        ):
             Keyboard.press(STOP_ALL_ACTIONS_KEY)
             return False
         battle = GameUI.getBattleWindow()
