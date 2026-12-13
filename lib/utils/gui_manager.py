@@ -1,7 +1,7 @@
 import datetime as dt
 import threading
 import tkinter as tk
-from ctypes import byref, c_int, sizeof, windll
+from ctypes import Structure, byref, c_int, c_long, sizeof, windll
 from tkinter import StringVar, ttk
 
 from lib.config import (
@@ -24,12 +24,26 @@ from lib.utils.folder_manager import FolderManager
 from lib.utils.image_locator import ImageLocator
 from lib.utils.interface import GameUI
 from lib.utils.status import Status
+from lib.utils.ui_layout import Rect, expand_client_to_window, free_strip
 from lib.utils.window_manager import WindowManager
+
+
+class _WinRect(Structure):
+    _fields_ = [
+        ("left", c_long),
+        ("top", c_long),
+        ("right", c_long),
+        ("bottom", c_long),
+    ]
 
 
 class GUIManager:
 
     def __init__(self):
+        # Layout is applied on startup/reload only (never snaps back
+        # after a manual move/resize); reload() can fire from
+        # __init__ before widgets exist, hence the ready flag.
+        self._layout_ready = False
         # root
         self.rootWindow = tk.Tk()
         self.rootWindow.attributes(  # type: ignore
@@ -346,6 +360,106 @@ class GUIManager:
             )
 
         Console.log("Reload complete")
+        self.apply_window_layout()
+
+    # -- window sizing: fill the free strip beside the Tibia window --
+
+    def _monitor_rect(self) -> Rect:
+        monitor = Rect(
+            Config.getMonitorX(),
+            Config.getMonitorY(),
+            Config.getMonitorWidth(),
+            Config.getMonitorHeight(),
+        )
+        if Config.getVisibleTaskbar():
+            # Visible taskbar eats part of the monitor: use the work
+            # area when it belongs to the selected monitor (the API
+            # reports the primary monitor's work area).
+            try:
+                rect = _WinRect()
+                # SPI_GETWORKAREA = 0x0030
+                if windll.user32.SystemParametersInfoW(
+                    0x0030, 0, byref(rect), 0
+                ):
+                    work = Rect(
+                        rect.left,
+                        rect.top,
+                        rect.right - rect.left,
+                        rect.bottom - rect.top,
+                    )
+                    if (
+                        monitor.x <= work.x < monitor.right
+                        and monitor.y <= work.y < monitor.bottom
+                    ):
+                        return work
+            except Exception:  # noqa: BLE001 - fall back to monitor
+                pass
+        return monitor
+
+    def _tibia_rect(self):
+        outer = WindowManager.get_window_rect("Tibia -")
+        if outer is not None:
+            return Rect(*outer)
+        client = WindowManager.get_client_rect("Tibia -")
+        if client is not None:
+            return expand_client_to_window(Rect(*client))
+        return None
+
+    def apply_window_layout(self):
+        """Size/position the bot window to fill the free strip
+        beside the Tibia window exactly (perfect split).
+
+        Called on startup and reload (which covers monitor/server
+        switches). Manual move/resize afterwards is left alone
+        until the next reload. When the Tibia window is not found
+        or leaves no usable strip, the current geometry is kept."""
+        if not self._layout_ready:
+            return
+        try:
+            monitor = self._monitor_rect()
+            tibia = self._tibia_rect()
+            strip = free_strip(monitor, tibia)
+            if strip is None or tibia is None:
+                Console.log(
+                    "UI: Tibia window not found or no free strip, "
+                    "keeping current window size"
+                )
+                return
+            self._set_outer_geometry(strip)
+            Console.log(
+                f"UI: bot window {strip.width}x{strip.height} "
+                f"at ({strip.x},{strip.y}), "
+                f"Tibia window {tibia.width}x{tibia.height} "
+                f"at ({tibia.x},{tibia.y}), "
+                f"monitor {monitor.width}x{monitor.height}"
+            )
+        except Exception as e:  # noqa: BLE001 - never break reload
+            Console.log(f"UI: layout failed ({e!r}), keeping size")
+
+    def _set_outer_geometry(self, rect: Rect):
+        """Set geometry so the OUTER window (frame included) fills
+        rect exactly. Tk geometry sizes the client area, so measure
+        the decoration delta and compensate."""
+        self.rootWindow.geometry(
+            f"{rect.width}x{rect.height}+{rect.x}+{rect.y}"
+        )
+        self.rootWindow.update_idletasks()
+        try:
+            import win32gui
+
+            hwnd = windll.user32.GetParent(self.rootWindow.winfo_id())
+            left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+            delta_w = (right - left) - self.rootWindow.winfo_width()
+            delta_h = (bottom - top) - self.rootWindow.winfo_height()
+            offset_x = self.rootWindow.winfo_rootx() - left
+            offset_y = self.rootWindow.winfo_rooty() - top
+            if delta_w or delta_h or offset_x or offset_y:
+                self.rootWindow.geometry(
+                    f"{rect.width - delta_w}x{rect.height - delta_h}"
+                    f"+{rect.x + offset_x}+{rect.y + offset_y}"
+                )
+        except Exception:  # noqa: BLE001 - uncompensated is close
+            pass
 
     def selectServer(self, value: StringVar | str):
         if isinstance(value, StringVar):
@@ -684,7 +798,7 @@ class GUIManager:
         style.configure(  # type: ignore
             "Pause.TButton",
             padding=5,
-            width=16,
+            width=10,
             borderRadius=11,
             background="#f9f9f9",
         )
@@ -695,7 +809,7 @@ class GUIManager:
         style.configure(  # type: ignore
             "Resume.TButton",
             padding=5,
-            width=16,
+            width=10,
             borderRadius=11,
             background="#f9f9f9",
         )
@@ -706,7 +820,7 @@ class GUIManager:
         style.configure(  # type: ignore
             "Reload.TButton",
             padding=5,
-            width=16,
+            width=10,
             borderRadius=11,
             background="#f9f9f9",
         )
@@ -714,7 +828,6 @@ class GUIManager:
             "Custom.TCheckbutton",
             background="#f9f9f9",
             foreground="red",
-            width=10,
         )
         style.map(  # type: ignore
             "Custom.TCheckbutton",
@@ -722,63 +835,112 @@ class GUIManager:
         )
 
         self.rootWindow.title(uid)
+        # Default until apply_window_layout() fits the window into
+        # the free strip beside Tibia (~345px wide on a 1366x768
+        # monitor). Resizable so a manual adjustment sticks until
+        # the next reload re-applies the split.
         self.rootWindow.geometry("382x428")
+        self.rootWindow.minsize(300, 428)
         self.rootWindow.configure(bg="#f9f9f9")
-        self.rootWindow.resizable(False, False)
-        self.frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        self.rootWindow.resizable(True, True)
+        self.frame.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
 
-        # buttons
-        self.buttons_frame.pack()
-        self.button_resume.pack(side=tk.LEFT)
-        self.button_separator1.pack(side=tk.LEFT)
-        self.button_pause.pack(side=tk.LEFT)
-        self.button_separator2.pack(side=tk.LEFT)
-        self.button_reload.pack(side=tk.LEFT)
+        def grid_row(frame, widgets, weights=None):
+            """Lay widgets in one grid row of equal (weighted)
+            columns that stretch with the window, so nothing clips
+            at the narrow strip width. Separators (width set, no
+            weight) keep their fixed size."""
+            frame.pack(fill=tk.X)
+            weights = weights or [1] * len(widgets)
+            for col, (widget, weight) in enumerate(zip(widgets, weights)):
+                frame.columnconfigure(col, weight=weight)
+                widget.grid(row=0, column=col, sticky="ew")
 
-        # checkboxes
+        # buttons: three equal columns
+        grid_row(
+            self.buttons_frame,
+            [
+                self.button_resume,
+                self.button_separator1,
+                self.button_pause,
+                self.button_separator2,
+                self.button_reload,
+            ],
+            weights=[1, 0, 1, 0, 1],
+        )
+
+        # server / monitor: two equal dropdowns
         self.checkbox_separator1.pack()
-        self.checkbox_frame1.pack(fill=tk.BOTH, expand=True)
-        self.dropdown_server.configure(width=24)
-        self.dropdown_server.pack(side=tk.LEFT)
-        self.server_monitor_separator.pack(side=tk.LEFT)
-        self.dropdown_monitor.configure(width=24)
-        self.dropdown_monitor.pack(side=tk.LEFT)
+        self.dropdown_server.configure(width=10)
+        self.dropdown_monitor.configure(width=10)
+        grid_row(
+            self.checkbox_frame1,
+            [
+                self.dropdown_server,
+                self.server_monitor_separator,
+                self.dropdown_monitor,
+            ],
+            weights=[1, 0, 1],
+        )
+
+        # capture source (wide) + camera index label/entry
         self.capture_separator.pack()
-        self.capture_frame.pack(fill=tk.BOTH, expand=True)
-        self.dropdown_capture.configure(width=24)
-        self.dropdown_capture.pack(side=tk.LEFT)
-        self.capture_camera_separator.pack(side=tk.LEFT)
-        self.obs_camera_label.pack(side=tk.LEFT)
-        self.entry_obs_camera.pack(side=tk.LEFT)
+        self.dropdown_capture.configure(width=10)
+        grid_row(
+            self.capture_frame,
+            [
+                self.dropdown_capture,
+                self.capture_camera_separator,
+                self.obs_camera_label,
+                self.entry_obs_camera,
+            ],
+            weights=[1, 0, 0, 0],
+        )
+
+        # module checkboxes: three per row; the four stats
+        # checkboxes go 2x2 so labels like "Utura [F11]" never clip
+        # at strip width.
         self.checkbox_separator2.pack()
-        self.checkbox_frame2.pack(fill=tk.BOTH, expand=True)
-        self.checkbox_walk.pack(side=tk.LEFT, padx=(0, 10))
-        self.checkbox_loot.pack(side=tk.LEFT, padx=(0, 10))
-        self.checkbox_drop.pack(side=tk.LEFT, padx=(0, 0))
+        grid_row(
+            self.checkbox_frame2,
+            [self.checkbox_walk, self.checkbox_loot, self.checkbox_drop],
+        )
         self.checkbox_separator3.pack()
-        self.checkbox_frame3.pack(fill=tk.BOTH, expand=True)
-        self.checkbox_heal.pack(side=tk.LEFT, padx=(0, 10))
-        self.checkbox_attack.pack(side=tk.LEFT, padx=(0, 10))
-        self.checkbox_strike.pack(side=tk.LEFT, padx=(0, 10))
+        grid_row(
+            self.checkbox_frame3,
+            [
+                self.checkbox_heal,
+                self.checkbox_attack,
+                self.checkbox_strike,
+            ],
+        )
         self.checkbox_separator4.pack()
-        self.checkbox_frame4.pack(fill=tk.BOTH, expand=True)
-        self.checkbox_eat.pack(side=tk.LEFT, padx=(0, 10))
-        self.checkbox_ring.pack(side=tk.LEFT, padx=(0, 10))
-        self.checkbox_utura.pack(side=tk.LEFT, padx=(0, 10))
-        self.checkbox_haste.pack(side=tk.LEFT, padx=(0, 0))
+        self.checkbox_frame4.pack(fill=tk.X)
+        for col in range(2):
+            self.checkbox_frame4.columnconfigure(col, weight=1)
+        self.checkbox_eat.grid(row=0, column=0, sticky="w")
+        self.checkbox_ring.grid(row=0, column=1, sticky="w")
+        self.checkbox_utura.grid(row=1, column=0, sticky="w")
+        self.checkbox_haste.grid(row=1, column=1, sticky="w")
 
-        # dropdowns
+        # container / waypoints: two equal dropdowns
         self.dropdown_separator1.pack()
-        self.dropdown_frame.pack()
-        self.dropdown_container.configure(width=24)
-        self.dropdown_container.pack(side=tk.LEFT)
-        self.dropdown_separator2.pack(side=tk.LEFT)
-        self.dropdown_hunt.configure(width=24)
-        self.dropdown_hunt.pack(side=tk.LEFT)
+        self.dropdown_container.configure(width=10)
+        self.dropdown_hunt.configure(width=10)
+        grid_row(
+            self.dropdown_frame,
+            [
+                self.dropdown_container,
+                self.dropdown_separator2,
+                self.dropdown_hunt,
+            ],
+            weights=[1, 0, 1],
+        )
 
-        # console
+        # console fills all remaining height (log cap + thread-safe
+        # queue live in Console itself)
         self.console_separator.pack()
-        self.console.pack(fill=tk.BOTH)
+        self.console.pack(fill=tk.BOTH, expand=True)
 
         HWND = windll.user32.GetParent(self.rootWindow.winfo_id())
         windll.dwmapi.DwmSetWindowAttribute(
@@ -793,6 +955,9 @@ class GUIManager:
 
     def start(self):
         self.configure_widgets()
+        self._layout_ready = True
+        self.rootWindow.update_idletasks()
+        self.apply_window_layout()
         self.rootWindow.mainloop()
 
 
