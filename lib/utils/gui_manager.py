@@ -21,6 +21,7 @@ from lib.uid import uid
 from lib.utils.console import Console
 from lib.utils.dir import Dir
 from lib.utils.folder_manager import FolderManager
+from lib.utils.image_locator import ImageLocator
 from lib.utils.interface import GameUI
 from lib.utils.status import Status
 from lib.utils.window_manager import WindowManager
@@ -385,11 +386,38 @@ class GUIManager:
         self.reload()
         Console.log(f"Monitor: {Config.getMonitor()}")
 
+    def _applyCaptureSelection(self):
+        """Probe the selected source and re-locate components with it.
+
+        Switching the dropdown alone used to change only future
+        screenshots: already-located component boxes stayed as the
+        old source found them, and a broken OBS setup silently fell
+        back to screen capture, so both modes looked identical.
+        Now: probe OBS immediately and log the result (index,
+        backend, frame size — or the exact failure reason), and
+        reload() like a monitor switch does so components are
+        re-located through the new source. If the probe fails, skip
+        the reload (modules keep their boxes) and say so loudly."""
+        if Config.getCaptureSource() == "obs":
+            ok, message = ImageLocator.probe_obs()
+            Console.log(f"Capture: {message}")
+            if not ok:
+                Console.log(
+                    "Capture: NOT reloading — fix the camera index / "
+                    "OBS Virtual Camera and select the source again. "
+                    "Until then screenshots fall back to SCREEN."
+                )
+                return
+        else:
+            Console.log("Capture: Screen (screenshot)")
+        self.reload()
+
     def selectCapture(self, value: StringVar | str):
-        # Takes effect on the next screenshot: ImageLocator reads the
-        # capture source on every call, so no reload or restart is
-        # needed. OBS Virtual Camera is usually index 1 when a real
-        # webcam is 0 — change the Camera field if it is not.
+        # ImageLocator reads the capture source on every screenshot,
+        # so no restart is needed; _applyCaptureSelection probes the
+        # new source and re-locates components through it. OBS
+        # Virtual Camera is usually index 1 when a real webcam is
+        # 0 — change the Camera field if it is not.
         if isinstance(value, StringVar):
             label = value.get()
         else:
@@ -397,9 +425,14 @@ class GUIManager:
         label = label.removeprefix("Capture: ")
         new_source = Config.getCaptureSourceKey(label)
         if new_source == Config.getCaptureSource():
+            # Re-selecting the current source re-probes/reloads, so
+            # it doubles as a retry after fixing OBS or the index.
+            if new_source == "obs":
+                self._applyCaptureSelection()
             return
         Config.setCaptureSource(new_source)
         Console.log(f"Capture: {Config.getCaptureSourceLabel()}")
+        self._applyCaptureSelection()
 
     def _onObsCameraIndex(self, event=None):
         # Apply the camera index when the user presses Enter or leaves
@@ -420,6 +453,10 @@ class GUIManager:
             return
         Config.setObsCameraIndex(value)
         Console.log(f"Camera index: {value}")
+        if Config.getCaptureSource() == "obs":
+            # New index = new device: probe it now and re-locate
+            # components through it, same as a source switch.
+            self._applyCaptureSelection()
 
     def resetModuleCheckboxes(self):
         for var in self.option_vars:

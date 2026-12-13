@@ -19,11 +19,14 @@ ImageGrab.grab = partial(ImageGrab.grab, all_screens=True)
 _template_cache: dict = {}
 
 # OBS Virtual Camera capture (issue #27). One ObsCapture per camera
-# index, recreated when the index changes; None until first use. The
-# fallback line is logged once per outage, not on every screenshot.
+# index, recreated when the index changes; None until first use. State
+# transitions are logged once each (active / fell back with reason /
+# recovered), not on every screenshot — but they ARE logged, so the
+# active capture source is never a guess.
 _obs = None
 _obs_camera_index = None
 _obs_fallback_logged = False
+_obs_active_logged = False
 
 
 def _obs_capture():
@@ -45,9 +48,13 @@ def _obs_capture():
 def _obs_screenshot(region):
     """The OBS composite for the selected monitor (cropped to region
     when one is given), or None when the camera or the client window
-    is unavailable. Logs the fallback line once per outage; the caller
-    falls back to the screen path so the bot keeps running."""
-    global _obs_fallback_logged
+    is unavailable. Logs the active source once when it starts
+    working and the fallback WITH ITS REASON once per outage; the
+    caller falls back to the screen path so the bot keeps running,
+    but never silently — a silent fallback makes the two capture
+    modes indistinguishable."""
+    global _obs_fallback_logged, _obs_active_logged
+    obs = None
     try:
         monitor = Box(
             Config.getMonitorX(),
@@ -55,18 +62,27 @@ def _obs_screenshot(region):
             Config.getMonitorWidth(),
             Config.getMonitorHeight(),
         )
-        img = _obs_capture().composite(monitor)
-    except Exception:  # noqa: BLE001 - any OBS failure falls back
+        obs = _obs_capture()
+        img = obs.composite(monitor)
+    except Exception as e:  # noqa: BLE001 - any OBS failure falls back
         img = None
+        if obs is not None and not obs.last_error:
+            obs.last_error = f"unexpected error: {e!r}"
     if img is None:
+        _obs_active_logged = False
         if not _obs_fallback_logged:
+            reason = obs.last_error if obs is not None else "unknown error"
             Console.log(
-                "OBS Virtual Camera unavailable, "
-                "falling back to screen capture"
+                f"Capture: OBS Virtual Camera unavailable ({reason}). "
+                "Falling back to SCREEN capture — the bot is NOT "
+                "seeing OBS frames."
             )
             _obs_fallback_logged = True
         return None
     _obs_fallback_logged = False
+    if not _obs_active_logged:
+        Console.log(f"Capture: {obs.status_message()}")
+        _obs_active_logged = True
     if region is None:
         return img
     # Crop to the requested region (monitor-relative). PIL crop pads
@@ -132,6 +148,22 @@ class ImageLocator:
                 int(region.height),
             ),
         )
+
+    @staticmethod
+    def probe_obs():
+        """Immediate OBS check for the GUI: try to open the configured
+        camera and grab one frame + the client rect right now.
+        Returns (ok, message) describing index, backend, frame size
+        and client area — or the exact failure reason. Resets the
+        transition logging so the next screenshot logs the state
+        again in context."""
+        global _obs_fallback_logged, _obs_active_logged
+        _obs_fallback_logged = False
+        _obs_active_logged = False
+        try:
+            return _obs_capture().probe()
+        except Exception as e:  # noqa: BLE001 - report, never raise
+            return False, f"OBS Virtual Camera unavailable: {e!r}"
 
     @staticmethod
     def screenshot_bgr():
