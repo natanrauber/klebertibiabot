@@ -64,6 +64,20 @@ class GUIManager:
         )
         return box
 
+    @staticmethod
+    def _default_container() -> str:
+        """Default container: "backpack" (exact label from the
+        containers folder, e.g. "Backpack"), not whatever the
+        filesystem listing happens to return first."""
+        containers = GameUI.getContainerList()
+        for container in containers:
+            if container.lower() == "backpack":
+                return container
+        for container in containers:
+            if container:
+                return container
+        return ""
+
     def __init__(self):
         # Layout is applied at startup only; reload/server/monitor
         # switches preserve geometry. reload() can fire from
@@ -267,9 +281,11 @@ class GUIManager:
         )
 
         # dropdowns
+        # Waypoints default to empty: no hunt is pre-selected, and
+        # Walk cannot be enabled until one is (see toggleWalk).
         self.selected_hunt = tk.StringVar(self.frame)
-        self.selected_hunt.set(getHuntList()[1])
-        self.selectHunt(value=getHuntList()[1])
+        self.selected_hunt.set("")
+        setHunt("")
         self.dropdown_separator1 = ttk.Frame(
             self.frame, height=10, width=10, style="Custom.TFrame"
         )
@@ -284,8 +300,8 @@ class GUIManager:
             self.selectHunt,
         )
         self.selected_container = tk.StringVar(self.frame)
-        self.selected_container.set(GameUI.getContainerList()[1])
-        GameUI.setContainer(GameUI.getContainerList()[1])
+        self.selected_container.set(self._default_container())
+        GameUI.setContainer(self._default_container())
         self.dropdown_separator2 = ttk.Frame(
             self.dropdown_frame, height=10, width=8, style="Custom.TFrame"
         )
@@ -634,10 +650,16 @@ class GUIManager:
             checkbox.state(["!selected"])  # type: ignore
 
     def resetHuntAndContainer(self):
-        default_hunt = getHuntList()[1]
-        self.selected_hunt.set(default_hunt)
-        setHunt(default_hunt)
-        default_container = GameUI.getContainerList()[1]
+        # Same defaults as startup: waypoints empty, container
+        # backpack. Empty waypoints also force Walk off.
+        self.selected_hunt.set("")
+        setHunt("")
+        if Config.getWalk():
+            Config.setWalk(False)
+            self.option_vars[1].set(False)
+            self.checkbox_walk.state(["!selected"])  # type: ignore
+            Console.log("Walk: disabled (no waypoints selected)")
+        default_container = self._default_container()
         self.selected_container.set(default_container)
         GameUI.setContainer(default_container)
 
@@ -696,6 +718,12 @@ class GUIManager:
         Console.log(f"Heal: {Config.getHeal()}")
 
     def toggleWalk(self):
+        if not Config.getWalk() and not self.selected_hunt.get().strip():
+            # No waypoints selected: Walk has nowhere to go.
+            self.option_vars[1].set(False)
+            self.checkbox_walk.state(["!selected"])  # type: ignore
+            Console.log("Walk: select waypoints first")
+            return
         self.checkbox_walk.state(  # type: ignore
             ["!selected" if Config.getWalk() else "selected"],
         )
@@ -824,8 +852,13 @@ class GUIManager:
             value = value.get()
         hunt = value.removeprefix("Waypoints: ")
         setHunt(hunt)
+        if not hunt.strip() and Config.getWalk():
+            Config.setWalk(False)
+            self.option_vars[1].set(False)
+            self.checkbox_walk.state(["!selected"])  # type: ignore
+            Console.log("Walk: disabled (no waypoints selected)")
         self.reload()
-        Console.log(f"Selected hunt: {hunt}")
+        Console.log(f"Selected hunt: {hunt if hunt.strip() else '(none)'}")
 
     def selectContainer(self, value: StringVar | str):
         if isinstance(value, StringVar):
