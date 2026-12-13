@@ -39,9 +39,33 @@ class _WinRect(Structure):
 
 class GUIManager:
 
+    @staticmethod
+    def _dropdown(parent, variable, values, command):
+        """Readonly combobox dropdown, text left-aligned.
+
+        ttk.OptionMenu (Menubutton) centers its text and has no
+        anchor option, so long values clipped on both sides at
+        strip width. A readonly Combobox left-aligns natively
+        and keeps the arrow clear of the text."""
+        # width=2: requested size stays tiny so grid weights, not
+        # the combobox's 20-char default, decide column widths
+        # (a weight-0 monitor combobox otherwise eats the row).
+        box = ttk.Combobox(
+            parent,
+            textvariable=variable,
+            values=values,
+            state="readonly",
+            width=2,
+        )
+        box.bind(
+            "<<ComboboxSelected>>",
+            lambda _event: command(variable.get()),
+        )
+        return box
+
     def __init__(self):
-        # Layout is applied on startup/reload only (never snaps back
-        # after a manual move/resize); reload() can fire from
+        # Layout is applied at startup only; reload/server/monitor
+        # switches preserve geometry. reload() can fire from
         # __init__ before widgets exist, hence the ready flag.
         self._layout_ready = False
         # root
@@ -92,26 +116,37 @@ class GUIManager:
             self.frame, height=10, width=10, style="Custom.TFrame"
         )
         self.checkbox_frame1 = ttk.Frame(self.frame, style="Custom.TFrame")
+        # Label + value-only dropdowns: the old "Server: Tibia.com"
+        # prefixed values, centered in half-width columns, clipped
+        # on both sides at strip width. Handlers still strip the
+        # prefix, so value-only labels are compatible.
+        self.label_server = ttk.Label(
+            self.checkbox_frame1, text="Server:", style="Custom.TLabel"
+        )
         self.selected_server = tk.StringVar(self.checkbox_frame1)
-        self.selected_server.set(f"Server: {Config.getServer()}")
-        self.dropdown_server = ttk.OptionMenu(
+        self.selected_server.set(Config.getServer())
+        self.dropdown_server = self._dropdown(
             self.checkbox_frame1,
             self.selected_server,
-            f"Server: {Config.getServer()}",
-            *Config.getServerList(),
-            command=self.selectServer,
+            [v.removeprefix("Server: ") for v in Config.getServerList()],
+            self.selectServer,
         )
         self.server_monitor_separator = ttk.Frame(
             self.checkbox_frame1, height=10, width=8, style="Custom.TFrame"
         )
+        self.label_monitor = ttk.Label(
+            self.checkbox_frame1, text="Monitor:", style="Custom.TLabel"
+        )
         self.selected_monitor = tk.StringVar(self.checkbox_frame1)
-        self.selected_monitor.set(f"Monitor: {Config.getMonitor()}")
-        self.dropdown_monitor = ttk.OptionMenu(
+        self.selected_monitor.set(str(Config.getMonitor()))
+        self.dropdown_monitor = self._dropdown(
             self.checkbox_frame1,
             self.selected_monitor,
-            f"Monitor: {Config.getMonitor()}",
-            *Config.getMonitorList(),
-            command=self.selectMonitor,
+            [
+                v.removeprefix("Monitor: ")
+                for v in Config.getMonitorList()
+            ],
+            self.selectMonitor,
         )
         # Capture source (issue #27): "Screen" is the BitBlt path used
         # on Pagodera; "OBS Virtual Camera" reads the game from OBS on
@@ -120,27 +155,30 @@ class GUIManager:
             self.frame, height=10, width=10, style="Custom.TFrame"
         )
         self.capture_frame = ttk.Frame(self.frame, style="Custom.TFrame")
-        self.selected_capture = tk.StringVar(self.capture_frame)
-        self.selected_capture.set(
-            f"Capture: {Config.getCaptureSourceLabel()}"
+        self.label_capture = ttk.Label(
+            self.capture_frame, text="Capture:", style="Custom.TLabel"
         )
-        self.dropdown_capture = ttk.OptionMenu(
+        self.selected_capture = tk.StringVar(self.capture_frame)
+        self.selected_capture.set(Config.getCaptureSourceLabel())
+        self.dropdown_capture = self._dropdown(
             self.capture_frame,
             self.selected_capture,
-            f"Capture: {Config.getCaptureSourceLabel()}",
-            *Config.getCaptureSourceList(),
-            command=self.selectCapture,
+            [
+                v.removeprefix("Capture: ")
+                for v in Config.getCaptureSourceList()
+            ],
+            self.selectCapture,
         )
         self.capture_camera_separator = ttk.Frame(
             self.capture_frame, height=10, width=8, style="Custom.TFrame"
         )
         self.obs_camera_label = ttk.Label(
-            self.capture_frame, text="Camera:"
+            self.capture_frame, text="Camera:", style="Custom.TLabel"
         )
         self.obs_camera_var = tk.StringVar(self.capture_frame)
         self.obs_camera_var.set(str(Config.getObsCameraIndex()))
         self.entry_obs_camera = ttk.Entry(
-            self.capture_frame, textvariable=self.obs_camera_var, width=4
+            self.capture_frame, textvariable=self.obs_camera_var, width=3
         )
         self.entry_obs_camera.bind("<Return>", self._onObsCameraIndex)
         self.entry_obs_camera.bind("<FocusOut>", self._onObsCameraIndex)
@@ -229,33 +267,35 @@ class GUIManager:
 
         # dropdowns
         self.selected_hunt = tk.StringVar(self.frame)
-        self.selected_hunt.set(f"Waypoints: {getHuntList()[1]}")
-        self.selectHunt(value=f"Waypoints: {getHuntList()[1]}")
+        self.selected_hunt.set(getHuntList()[1])
+        self.selectHunt(value=getHuntList()[1])
         self.dropdown_separator1 = ttk.Frame(
             self.frame, height=10, width=10, style="Custom.TFrame"
         )
         self.dropdown_frame = ttk.Frame(self.frame, style="Custom.TFrame")
-        self.dropdown_hunt = ttk.OptionMenu(
+        self.label_hunt = ttk.Label(
+            self.dropdown_frame, text="Waypoints:", style="Custom.TLabel"
+        )
+        self.dropdown_hunt = self._dropdown(
             self.dropdown_frame,
             self.selected_hunt,
-            f"Waypoints: {getHuntList()[1]}",
-            *[f"Waypoints: {h}" for h in getHuntList()],
-            command=self.selectHunt,
+            getHuntList(),
+            self.selectHunt,
         )
         self.selected_container = tk.StringVar(self.frame)
-        self.selected_container.set(
-            f"Container: {GameUI.getContainerList()[1]}"
-        )
+        self.selected_container.set(GameUI.getContainerList()[1])
         GameUI.setContainer(GameUI.getContainerList()[1])
         self.dropdown_separator2 = ttk.Frame(
             self.dropdown_frame, height=10, width=8, style="Custom.TFrame"
         )
-        self.dropdown_container = ttk.OptionMenu(
+        self.label_container = ttk.Label(
+            self.dropdown_frame, text="Container:", style="Custom.TLabel"
+        )
+        self.dropdown_container = self._dropdown(
             self.dropdown_frame,
             self.selected_container,
-            f"Container: {GameUI.getContainerList()[1]}",
-            *[f"Container: {c}" for c in GameUI.getContainerList()],
-            command=self.selectContainer,
+            GameUI.getContainerList(),
+            self.selectContainer,
         )
 
         # console
@@ -360,7 +400,9 @@ class GUIManager:
             )
 
         Console.log("Reload complete")
-        self.apply_window_layout()
+        # Window geometry is applied ONLY at startup (see start()):
+        # reload / server switch / monitor switch must preserve
+        # the current window position/size exactly as-is.
 
     # -- window sizing: fill the free strip beside the Tibia window --
 
@@ -409,10 +451,11 @@ class GUIManager:
         """Size/position the bot window to fill the free strip
         beside the Tibia window exactly (perfect split).
 
-        Called on startup and reload (which covers monitor/server
-        switches). Manual move/resize afterwards is left alone
-        until the next reload. When the Tibia window is not found
-        or leaves no usable strip, the current geometry is kept."""
+        Called ONLY at startup (initial window creation). Reload,
+        server switch and monitor switch never call this, so the
+        window position/size is preserved as-is. If the Tibia
+        window is not found at startup or leaves no usable strip,
+        the default geometry is kept and never snapped later."""
         if not self._layout_ready:
             return
         try:
@@ -591,10 +634,10 @@ class GUIManager:
 
     def resetHuntAndContainer(self):
         default_hunt = getHuntList()[1]
-        self.selected_hunt.set(f"Waypoints: {default_hunt}")
+        self.selected_hunt.set(default_hunt)
         setHunt(default_hunt)
         default_container = GameUI.getContainerList()[1]
-        self.selected_container.set(f"Container: {default_container}")
+        self.selected_container.set(default_container)
         GameUI.setContainer(default_container)
 
     def _tryEnable(self, checkbox, var, setter, locate, name):
@@ -795,6 +838,10 @@ class GUIManager:
         style = ttk.Style(self.rootWindow)
         # style.theme_use('clam')
         style.configure("Custom.TFrame", background="#f9f9f9")  # type: ignore
+        style.configure("Custom.TLabel", background="#f9f9f9")  # type: ignore
+        # Dropdowns are readonly Comboboxes (see _dropdown):
+        # left-aligned text, no fixed char width -- width=10 on
+        # the old OptionMenus truncated "Server: Tibia.com".
         style.configure(  # type: ignore
             "Pause.TButton",
             padding=5,
@@ -836,77 +883,85 @@ class GUIManager:
 
         self.rootWindow.title(uid)
         # Default until apply_window_layout() fits the window into
-        # the free strip beside Tibia (~345px wide on a 1366x768
-        # monitor). Resizable so a manual adjustment sticks until
-        # the next reload re-applies the split.
+        # the free strip beside Tibia at startup (~345px wide on a
+        # 1366x768 monitor). Resizable; manual adjustments stick,
+        # reload never re-applies the split.
         self.rootWindow.geometry("382x428")
         self.rootWindow.minsize(300, 428)
         self.rootWindow.configure(bg="#f9f9f9")
         self.rootWindow.resizable(True, True)
         self.frame.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
 
-        def grid_row(frame, widgets, weights=None):
-            """Lay widgets in one grid row of equal (weighted)
-            columns that stretch with the window, so nothing clips
-            at the narrow strip width. Separators (width set, no
-            weight) keep their fixed size."""
+        def grid_row(frame, widgets, weights=None, sticky="ew"):
+            """Lay widgets in one grid row stretching with the
+            window. Equal weights = equal columns; weight 0 keeps
+            the widget's natural size. Uniform 6px gaps, no
+            separator widgets, outer padding comes from the root
+            frame's padx=8."""
             frame.pack(fill=tk.X)
             weights = weights or [1] * len(widgets)
             for col, (widget, weight) in enumerate(zip(widgets, weights)):
                 frame.columnconfigure(col, weight=weight)
-                widget.grid(row=0, column=col, sticky="ew")
+                widget.grid(
+                    row=0,
+                    column=col,
+                    sticky=sticky,
+                    padx=(0, 6) if col < len(widgets) - 1 else 0,
+                    pady=2,
+                )
 
         # buttons: three equal columns
         grid_row(
             self.buttons_frame,
-            [
-                self.button_resume,
-                self.button_separator1,
-                self.button_pause,
-                self.button_separator2,
-                self.button_reload,
-            ],
-            weights=[1, 0, 1, 0, 1],
+            [self.button_resume, self.button_pause, self.button_reload],
         )
 
-        # server / monitor: two equal dropdowns
+        # server / monitor: label + value dropdown, left-aligned.
+        # Server dropdown stretches; monitor stays natural size.
         self.checkbox_separator1.pack()
-        self.dropdown_server.configure(width=10)
-        self.dropdown_monitor.configure(width=10)
         grid_row(
             self.checkbox_frame1,
             [
+                self.label_server,
                 self.dropdown_server,
-                self.server_monitor_separator,
+                self.label_monitor,
                 self.dropdown_monitor,
             ],
-            weights=[1, 0, 1],
+            weights=[0, 1, 0, 0],
         )
 
-        # capture source (wide) + camera index label/entry
+        # capture source (stretches) + camera index label/entry,
+        # fully inside the window with the frame's right padding
         self.capture_separator.pack()
-        self.dropdown_capture.configure(width=10)
         grid_row(
             self.capture_frame,
             [
+                self.label_capture,
                 self.dropdown_capture,
-                self.capture_camera_separator,
                 self.obs_camera_label,
                 self.entry_obs_camera,
             ],
-            weights=[1, 0, 0, 0],
+            weights=[0, 1, 0, 0],
         )
 
-        # module checkboxes: three per row; the four stats
-        # checkboxes go 2x2 so labels like "Utura [F11]" never clip
-        # at strip width.
+        # All module/stats checkboxes share one uniform 3-column
+        # grid (same column x in every row frame, left-aligned),
+        # so columns line up vertically instead of the old
+        # 3-col rows over an offset 2x2 stats block.
+        def checkbox_row(frame, boxes):
+            frame.pack(fill=tk.X)
+            for col in range(3):
+                frame.columnconfigure(col, weight=1, uniform="checks")
+            for col, box in enumerate(boxes):
+                box.grid(row=0, column=col, sticky="w", pady=1)
+
         self.checkbox_separator2.pack()
-        grid_row(
+        checkbox_row(
             self.checkbox_frame2,
             [self.checkbox_walk, self.checkbox_loot, self.checkbox_drop],
         )
         self.checkbox_separator3.pack()
-        grid_row(
+        checkbox_row(
             self.checkbox_frame3,
             [
                 self.checkbox_heal,
@@ -916,26 +971,36 @@ class GUIManager:
         )
         self.checkbox_separator4.pack()
         self.checkbox_frame4.pack(fill=tk.X)
-        for col in range(2):
-            self.checkbox_frame4.columnconfigure(col, weight=1)
-        self.checkbox_eat.grid(row=0, column=0, sticky="w")
-        self.checkbox_ring.grid(row=0, column=1, sticky="w")
-        self.checkbox_utura.grid(row=1, column=0, sticky="w")
-        self.checkbox_haste.grid(row=1, column=1, sticky="w")
-
-        # container / waypoints: two equal dropdowns
-        self.dropdown_separator1.pack()
-        self.dropdown_container.configure(width=10)
-        self.dropdown_hunt.configure(width=10)
-        grid_row(
-            self.dropdown_frame,
+        for col in range(3):
+            self.checkbox_frame4.columnconfigure(
+                col, weight=1, uniform="checks"
+            )
+        for index, box in enumerate(
             [
-                self.dropdown_container,
-                self.dropdown_separator2,
-                self.dropdown_hunt,
-            ],
-            weights=[1, 0, 1],
+                self.checkbox_eat,
+                self.checkbox_ring,
+                self.checkbox_utura,
+                self.checkbox_haste,
+            ]
+        ):
+            box.grid(
+                row=index // 3, column=index % 3, sticky="w", pady=1
+            )
+
+        # container / waypoints: stacked full-width label+dropdown
+        # rows so long values ("FL Poison Spider") never clip
+        self.dropdown_separator1.pack()
+        self.dropdown_frame.pack(fill=tk.X)
+        self.dropdown_frame.columnconfigure(0, weight=0)
+        self.dropdown_frame.columnconfigure(1, weight=1)
+        self.label_container.grid(
+            row=0, column=0, sticky="w", padx=(0, 6), pady=2
         )
+        self.dropdown_container.grid(row=0, column=1, sticky="ew", pady=2)
+        self.label_hunt.grid(
+            row=1, column=0, sticky="w", padx=(0, 6), pady=2
+        )
+        self.dropdown_hunt.grid(row=1, column=1, sticky="ew", pady=2)
 
         # console fills all remaining height (log cap + thread-safe
         # queue live in Console itself)
