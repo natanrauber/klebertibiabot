@@ -9,21 +9,48 @@ from lib.utils.mouse import Mouse
 
 _hasLoot: bool = False
 
-# Loot after the fight (2026-12-13): a kill only arms a pending
-# loot; it must NOT run per-kill while other creatures remain.
-# lib/action.py runs the pending loot only once the battle list
-# is clear -- no target present (hasTarget False) and not
-# attacking (isAttacking False) -- so every mob is dead first.
-# One Alt+Q / SQM sweep then loots every corpse around at once.
-# Kill signals from attack.py (bar jump/gone, row count drop,
-# outline moved) and the was-attacking transition still arm the
-# pending flag, including under client auto-retarget where
-# isAttacking never goes False between kills; they just no
-# longer trigger an immediate loot. A minimum interval keeps
-# back-to-back fights from spamming loot. False positives
-# (creature left the battle list, attack timeout) loot
-# harmlessly once clear: Alt+Q with no corpse nearby does
-# nothing.
+# Per-kill loot (2026-12-13): loot was only happening after every
+# creature on screen was dead, instead of after each kill.
+#
+# First attempt used the was-attacking -> no-longer-attacking
+# transition, and it did NOT work on Windows: the Tibia client
+# auto-attacks the next creature when the current one dies (the red
+# outline jumps straight to the next battle row), so isAttacking
+# never reports False between kills and a loot gate on
+# "not attacking" only opens once everything is dead. Kill
+# detection therefore must not depend on observing
+# isAttacking=False. lib/modules/attack.py now reports kills
+# directly via note_kill() from signals that fire even under
+# instant auto-retarget: HP-bar signature jump (dead creature
+# replaced in the first row), first-row bar disappearance, battle
+# row count decrease, and the red outline moving to another row.
+# The was-attacking transition remains as a fallback signal for
+# when the client does not auto-retarget. A pending kill loot has
+# top priority in lib/action.py and runs even while isAttacking
+# (Alt+Q while attacking the next creature is fine), always before
+# the bot issues its next attack. One kill = one loot: the pending
+# flag is consumed by loot(), and a minimum interval keeps
+# back-to-back kills from spamming Alt+Q (one Alt+Q loots every
+# corpse around, so a kill during the cooldown is still covered).
+# False positives (creature left the battle list, attack timeout)
+# loot harmlessly: Alt+Q with no corpse nearby does nothing.
+#
+# Why per-kill still failed (2026-12-13, user test): the signals
+# above are narrower than they look. The battle list compacts on
+# death, so the auto-retargeted creature shifts into the dead
+# one's slot and the outline stays on the SAME row; the first-row
+# bar jump does not fire when the next creature is already damaged
+# to a similar HP; and the row count does not drop when another
+# creature enters the list on the same tick. Pending loot then
+# never armed, and the legacy hasLoot path (gated on
+# not-attacking) only ran once everything was dead.
+# signature_kill() below therefore compares EVERY row's bar
+# length, not just the first row: a count drop, any row jumping
+# up, or the total bar length jumping up (fresh creature
+# replacing a dead one, even at a similar first-row HP) all arm
+# the pending loot. A creature merely entering the list while
+# attacking can false-positive -- harmless Alt+Q, min interval
+# applies.
 LOOT_MIN_INTERVAL_SECONDS = 0.8
 _was_attacking: bool = False
 _kill_loot_pending: bool = False
@@ -44,7 +71,7 @@ def note_kill(reason: str, was_attacking_hint: bool = False) -> bool:
     if not (_was_attacking or was_attacking_hint):
         return _kill_loot_pending
     if not _kill_loot_pending:
-        Console.log(f"Kill detected ({reason}), loot pending until battle clear")
+        Console.log(f"Kill detected ({reason}), loot pending")
     _kill_loot_pending = True
     setHasLoot(True)
     return _kill_loot_pending
@@ -64,14 +91,34 @@ def note_attack_state(attacking: bool, now: float | None = None) -> bool:
     return _kill_loot_pending
 
 
+BAR_JUMP_PIXELS = 25
+
+
+def signature_kill(prev_lengths, lengths) -> str | None:
+    """Kill signal from all battle rows' HP-bar lengths.
+
+    prev_lengths/lengths: per-row bar lengths (None entries =
+    unreadable row, ignored). Returns a reason string when the
+    change looks like a kill under auto-retarget, else None.
+    Pure function so it is unit-testable without a frame."""
+    if prev_lengths is None or lengths is None:
+        return None
+    prev = [n for n in prev_lengths if n is not None]
+    cur = [n for n in lengths if n is not None]
+    if not prev or not cur:
+        return None
+    if len(cur) < len(prev):
+        return f"battle rows {len(prev)}->{len(cur)}"
+    for i, (before, after) in enumerate(zip(prev, cur)):
+        if after - before >= BAR_JUMP_PIXELS:
+            return f"row {i} HP bar jumped {before}->{after}px"
+    if sum(cur) - sum(prev) >= BAR_JUMP_PIXELS:
+        return f"total HP bar jumped {sum(prev)}->{sum(cur)}px"
+    return None
+
+
 def kill_loot_pending() -> bool:
     return _kill_loot_pending
-
-
-def battle_clear(has_target: bool, attacking: bool) -> bool:
-    """True only when no mobs remain: battle list empty (no
-    target) and not attacking. Pending loot waits for this."""
-    return not has_target and not attacking
 
 
 def loot_due(now: float | None = None) -> bool:

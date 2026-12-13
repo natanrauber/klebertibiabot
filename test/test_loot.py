@@ -1,4 +1,5 @@
-"""Loot must wait until all mobs are dead (battle clear)."""
+"""Per-kill loot: a kill arms pending loot that runs immediately,
+even while other mobs remain / client auto-retargeted."""
 
 import sys
 import types
@@ -46,7 +47,14 @@ _stub(
     ),
 )
 
-from lib.modules.loot import battle_clear  # noqa: E402
+from lib.modules import loot as loot_mod  # noqa: E402
+from lib.modules.loot import (  # noqa: E402
+    kill_loot_pending,
+    loot_due,
+    note_attack_state,
+    note_kill,
+    signature_kill,
+)
 
 # Restore real modules so other test files import them normally.
 for _name, _module in _saved.items():
@@ -57,10 +65,36 @@ for _name, _module in _saved.items():
 sys.modules.pop("lib.modules.loot", None)
 
 
-def test_battle_clear_only_when_no_mobs_remain():
-    assert battle_clear(has_target=False, attacking=False) is True
-    # Other mobs still in the battle list: no loot yet.
-    assert battle_clear(has_target=True, attacking=False) is False
-    # Still attacking (incl. auto-retarget to next mob): no loot yet.
-    assert battle_clear(has_target=False, attacking=True) is False
-    assert battle_clear(has_target=True, attacking=True) is False
+def setup_function():
+    loot_mod._kill_loot_pending = False
+    loot_mod._was_attacking = False
+    loot_mod._last_loot_at = None
+    loot_mod._hasLoot = False
+
+
+def test_kill_arms_pending_while_still_attacking():
+    note_attack_state(True)
+    assert note_kill("row 0 HP bar jumped 10->140px") is True
+    assert kill_loot_pending() is True
+    assert loot_due() is True
+
+
+def test_signature_kill_row_count_drop():
+    assert signature_kill([10, 140, 140], [140, 140]) is not None
+
+
+def test_signature_kill_similar_first_row_but_total_jumps():
+    # Next mob similar HP in row 0, another entered: count same,
+    # total bar length jumps -- the case that used to be missed.
+    assert signature_kill([20, 30], [45, 140]) is not None
+
+
+def test_signature_kill_any_row_jump():
+    assert signature_kill([140, 10], [135, 140]) is not None
+
+
+def test_signature_kill_damage_only_is_not_a_kill():
+    assert signature_kill([140, 140], [100, 140]) is None
+    assert signature_kill([140], [138]) is None
+    assert signature_kill(None, [140]) is None
+    assert signature_kill([140], []) is None

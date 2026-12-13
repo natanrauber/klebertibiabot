@@ -4,7 +4,7 @@ import time
 from pyscreeze import Box
 
 from lib.config import ATTACK_KEY, STOP_ALL_ACTIONS_KEY, Config
-from lib.modules.loot import note_kill, setHasLoot
+from lib.modules.loot import note_kill, setHasLoot, signature_kill
 from lib.utils.console import Console
 from lib.utils.image_locator import ImageLocator
 from lib.utils.interface import GameUI
@@ -80,6 +80,7 @@ _last_outline_row: int | None = None
 _prev_bar_present: bool | None = None
 _prev_bar_length: int | None = None
 _prev_bar_color_rank: int | None = None
+_prev_row_lengths: list | None = None
 
 # Width of the battle strip captured per tick. hasTarget samples the HP
 # bar at battle.left + 26 (Pagodera) / +28..+32 (Tibia.com) and
@@ -287,6 +288,34 @@ def _battle_row_count(frame, frame_origin):
     return count
 
 
+def _battle_row_lengths(frame, frame_origin):
+    """Per-row HP-bar lengths for every battle row, or None when
+    unreadable. Feeds loot.signature_kill(): comparing all rows
+    catches kills the first-row/outline signals miss when the
+    list compacts and the next creature has similar HP."""
+    battle = GameUI.getBattleWindow()
+    if frame is None or battle is None or _target_pixel_x is None:
+        return None
+    lengths = []
+    row = 0
+    while True:
+        y = int(battle.top + 32 + row * _BATTLE_ROW_PITCH)
+        if y >= int(battle.top + battle.height):
+            break
+        length = None
+        for dx in range(140):
+            px = _frame_pixel(
+                frame, frame_origin[0], frame_origin[1],
+                _target_pixel_x + dx, y,
+            )
+            if px is not None and _is_bar_color(px):
+                length = dx + 1
+        if length is not None:
+            lengths.append(length)
+        row += 1
+    return lengths
+
+
 def _clear_attack_timing(reason: str) -> None:
     global _attack_start_time, _last_attack_issued_at
     global _last_outline_seen_at, _outline_absent_since
@@ -379,7 +408,7 @@ def hasTarget(frame=None, frame_origin=(0, 0)):
             _pixel = f"bar pixel {_pixel}"
     global _attack_start_time, _last_attack_issued_at, _last_outline_seen_at
     global _prev_bar_present, _prev_bar_length, _prev_bar_color_rank
-    global _prev_row_count
+    global _prev_row_count, _prev_row_lengths
     _row_count = _battle_row_count(frame, frame_origin)
     _attack_was_active = (
         _last_outline_seen_at is not None
@@ -398,6 +427,7 @@ def hasTarget(frame=None, frame_origin=(0, 0)):
         _prev_bar_present = False
         _prev_bar_length = None
         _prev_bar_color_rank = None
+        _prev_row_lengths = None
         _log_has_target(False, _pixel)
         return False
     # Retarget fast path (see notes at ATTACK_OUTLINE_ABSENT_SECONDS):
@@ -441,6 +471,13 @@ def hasTarget(frame=None, frame_origin=(0, 0)):
                 was_attacking_hint=True,
             )
         _prev_row_count = _row_count
+    _row_lengths = _battle_row_lengths(frame, frame_origin)
+    if _attack_was_active:
+        _reason = signature_kill(_prev_row_lengths, _row_lengths)
+        if _reason:
+            note_kill(_reason, was_attacking_hint=True)
+    if _row_lengths is not None:
+        _prev_row_lengths = _row_lengths
     _prev_bar_present = True
     if _bar_length is not None:
         _prev_bar_length = _bar_length
