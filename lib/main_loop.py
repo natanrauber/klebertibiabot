@@ -1,3 +1,4 @@
+import time
 from datetime import datetime
 
 from lib.action import executeAction
@@ -12,7 +13,16 @@ def main_loop() -> None:
     while not (datetime.now().hour == 6 and datetime.now().minute == 0):
         if Status.is_paused():
             break
+        tick_start = time.monotonic()
         executeAction()
+        # Throttle: with nothing to do a tick is just a few capture
+        # reads, and an unthrottled loop spins those (full-frame
+        # OBS reads + conversions) as fast as the CPU allows,
+        # starving the Tk main thread and the game. 30ms floor
+        # (~33 ticks/s max) is well above the action cadence.
+        elapsed = time.monotonic() - tick_start
+        if elapsed < 0.03:
+            time.sleep(0.03 - elapsed)
 
     if datetime.now().hour == 6 and datetime.now().minute == 0:
         Status.exit()

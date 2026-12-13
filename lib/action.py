@@ -20,10 +20,10 @@ from lib.utils.window_manager import WindowManager
 
 
 def executeAction() -> None:
-    # Cheap time check; logs RSS/CPU once a minute (and a baseline on
-    # the first tick) so a memory leak shows up in the log as steady
-    # growth instead of a mysterious slowdown/crash.
-    resources.maybe_log()
+    # Count ticks for the resource monitor's ticks/sec (the log
+    # itself is emitted by a GUI timer, independent of RUNNING
+    # state -- gating it on this loop is why it stayed silent).
+    resources.note_tick()
     if not WindowManager.isActive("Tibia"):
         WindowManager.activate("Tibia -")
     # Projector window only exists in the Tibia.com screen-capture

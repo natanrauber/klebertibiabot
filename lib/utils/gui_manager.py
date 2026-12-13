@@ -18,6 +18,7 @@ from lib.modules.attack import disable_attack, enable_attack, setupAttack
 from lib.modules.walk import getHuntList, setHunt
 from lib.setup import setup
 from lib.uid import uid
+from lib.utils import crash, resources
 from lib.utils.console import Console
 from lib.utils.dir import Dir
 from lib.utils.folder_manager import FolderManager
@@ -1018,11 +1019,26 @@ class GUIManager:
             HWND, 34, byref(c_int(0x00312C8D)), sizeof(c_int)
         )
 
+    def _resources_tick(self):
+        # GUI timer, independent of RUNNING/PAUSED: the monitor
+        # used to be called only from the main-loop tick, so a
+        # paused/short run (or a silent counter failure) produced
+        # zero lines. First line ~2s after startup, then 30s.
+        try:
+            resources.maybe_log()
+        except Exception:  # noqa: BLE001 - monitor never breaks GUI
+            pass
+        self.rootWindow.after(30000, self._resources_tick)
+
     def start(self):
+        crash_path = crash.install()
         self.configure_widgets()
         self._layout_ready = True
         self.rootWindow.update_idletasks()
         self.apply_window_layout()
+        if crash_path:
+            Console.log(f"Crash log: {crash_path}")
+        self.rootWindow.after(2000, self._resources_tick)
         self.rootWindow.mainloop()
 
 

@@ -1,8 +1,8 @@
 """Lightweight process resource monitor (RSS + CPU).
 
 Added 2026-12-12 after the PC slowed down during a long OBS-mode run
-and the bot closed, with a suspected memory leak. Logs one line a
-minute (plus a baseline on the first tick) so steady growth is
+and the bot closed, with a suspected memory leak. Logs one line every
+30s from a GUI timer (plus a baseline seconds after startup) so steady growth is
 visible in the bot log:
 
     Resources: RSS 123 MB (+45 MB since start), CPU 12%
@@ -18,20 +18,45 @@ Overhead is one time check per tick and two syscalls per minute.
 """
 
 import os
+import threading
 import time
 
 from lib.utils.console import Console
 
-LOG_INTERVAL_SECONDS = 60.0
+LOG_INTERVAL_SECONDS = 30.0
 GROWTH_WARN_BYTES = 200 * 1024 * 1024
 
 _baseline_rss: int | None = None
 _last_log_at: float | None = None
 _last_cpu_seconds: float | None = None
 _last_cpu_wall: float | None = None
+_last_error: str | None = None
+_error_logged = False
+_ticks = 0
+_last_tick_count = 0
+_last_tick_wall: float | None = None
+
+
+def note_tick() -> None:
+    """Count one main-loop tick (cheap; called every tick). The
+    periodic log turns this into ticks/sec, which distinguishes
+    CPU saturation (high CPU, low tick rate) from a starved loop."""
+    global _ticks
+    _ticks += 1
+
+
+def last_error() -> str | None:
+    return _last_error
 
 
 def _rss_bytes_windows():
+    """Working set via K32GetProcessMemoryInfo (kernel32) with a
+    psapi fallback. The previous version called psapi with no
+    argtypes and swallowed every failure, so on Natan's machine it
+    returned None forever and the monitor never logged a single
+    line. Now failures record the Win32 error in _last_error and
+    maybe_log() reports it once instead of staying silent."""
+    global _last_error
     import ctypes
     from ctypes import wintypes
 
@@ -49,15 +74,63 @@ def _rss_bytes_windows():
             ("PeakPagefileUsage", ctypes.c_size_t),
         ]
 
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    handle = kernel32.GetCurrentProcess()
     counters = PROCESS_MEMORY_COUNTERS()
     counters.cb = ctypes.sizeof(counters)
-    handle = ctypes.windll.kernel32.GetCurrentProcess()
-    ok = ctypes.windll.psapi.GetProcessMemoryInfo(
-        handle, ctypes.byref(counters), counters.cb
-    )
-    if not ok:
-        return None
-    return int(counters.WorkingSetSize)
+    errors = []
+    for dll_name, func_name in (
+        ("kernel32", "K32GetProcessMemoryInfo"),
+        ("psapi", "GetProcessMemoryInfo"),
+    ):
+        try:
+            dll = ctypes.WinDLL(dll_name, use_last_error=True)
+            func = getattr(dll, func_name)
+        except Exception as e:  # noqa: BLE001 - try next provider
+            errors.append(f"{func_name} unavailable: {e!r}")
+            continue
+        func.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(PROCESS_MEMORY_COUNTERS),
+            wintypes.DWORD,
+        ]
+        func.restype = wintypes.BOOL
+        ctypes.set_last_error(0)
+        if func(handle, ctypes.byref(counters), counters.cb):
+            _last_error = None
+            return int(counters.WorkingSetSize)
+        errors.append(
+            f"{func_name} failed, Win32 error "
+            f"{ctypes.get_last_error()}"
+        )
+    _last_error = "; ".join(errors)
+    return None
+
+
+def _handle_count_windows():
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    count = wintypes.DWORD(0)
+    if kernel32.GetProcessHandleCount(
+        kernel32.GetCurrentProcess(), ctypes.byref(count)
+    ):
+        return int(count.value)
+    return None
+
+
+def handle_count():
+    """Open OS handles (Windows) or None. A steadily climbing
+    handle count points at unclosed captures/windows/files."""
+    try:
+        if os.name == "nt":
+            return _handle_count_windows()
+    except Exception:  # noqa: BLE001 - monitor must never break bot
+        pass
+    return None
 
 
 def _cpu_seconds_windows():
@@ -96,7 +169,8 @@ def rss_bytes():
         # ru_maxrss is KiB on Linux, bytes on macOS; peak, not
         # current, but close enough for a growth trend off Windows.
         return int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss) * 1024
-    except Exception:  # noqa: BLE001 - monitor must never break the bot
+    except Exception as e:  # noqa: BLE001 - never break the bot
+        globals()["_last_error"] = f"rss read raised {e!r}"
         return None
 
 
@@ -110,7 +184,10 @@ def cpu_seconds():
         return None
 
 
-def _format_line(rss, baseline, cpu_percent):
+def _format_line(
+    rss, baseline, cpu_percent, threads=None, handles=None,
+    tick_rate=None,
+):
     delta_mb = (rss - baseline) / (1024 * 1024)
     sign = "+" if delta_mb >= 0 else ""
     cpu = f"{cpu_percent:.0f}%" if cpu_percent is not None else "n/a"
@@ -118,6 +195,12 @@ def _format_line(rss, baseline, cpu_percent):
         f"Resources: RSS {rss / (1024 * 1024):.0f} MB "
         f"({sign}{delta_mb:.0f} MB since start), CPU {cpu}"
     )
+    if threads is not None:
+        line += f", threads {threads}"
+    if handles is not None:
+        line += f", handles {handles}"
+    if tick_rate is not None:
+        line += f", loop {tick_rate:.1f} ticks/s"
     if rss - baseline > GROWTH_WARN_BYTES or (
         baseline > 0 and rss > 2 * baseline
     ):
@@ -132,8 +215,9 @@ def maybe_log(now=None, rss=None, cpu=None, force=False):
     """Log resources at startup (first call) and then once per
     LOG_INTERVAL_SECONDS. Arguments are injectable for tests.
     Returns the logged line, or None when nothing was logged."""
-    global _baseline_rss, _last_log_at
+    global _baseline_rss, _last_log_at, _error_logged
     global _last_cpu_seconds, _last_cpu_wall
+    global _last_tick_count, _last_tick_wall
     if now is None:
         now = time.monotonic()
     if (
@@ -147,10 +231,21 @@ def maybe_log(now=None, rss=None, cpu=None, force=False):
     if cpu is None:
         cpu = cpu_seconds()
     if rss is None:
-        # Still record the attempt time so a broken counter does
-        # not retry (and log) every tick.
+        # Record attempt time (retry next interval) but NEVER stay
+        # silent: the first failure logs its reason once. Silence
+        # here is exactly why the 2026-12-12 run had no lines.
         _last_log_at = now
+        if not _error_logged:
+            _error_logged = True
+            Console.log(
+                "Resources: unavailable "
+                f"({_last_error or 'unknown error'}); "
+                "will keep retrying"
+            )
         return None
+    if _error_logged:
+        _error_logged = False
+        Console.log("Resources: counters recovered")
     if _baseline_rss is None:
         _baseline_rss = rss
     cpu_percent = None
@@ -163,7 +258,17 @@ def maybe_log(now=None, rss=None, cpu=None, force=False):
     if cpu is not None:
         _last_cpu_seconds = cpu
         _last_cpu_wall = now
+    tick_rate = None
+    if _last_tick_wall is not None and now > _last_tick_wall:
+        tick_rate = (_ticks - _last_tick_count) / (now - _last_tick_wall)
+    _last_tick_count = _ticks
+    _last_tick_wall = now
     _last_log_at = now
-    line = _format_line(rss, _baseline_rss, cpu_percent)
+    line = _format_line(
+        rss, _baseline_rss, cpu_percent,
+        threads=threading.active_count(),
+        handles=handle_count(),
+        tick_rate=tick_rate,
+    )
     Console.log(line)
     return line

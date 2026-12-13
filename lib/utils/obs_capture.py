@@ -64,6 +64,13 @@ _REQUEST_FPS = 30
 # on the next call (e.g. Virtual Camera stopped/restarted in OBS).
 _MAX_READ_FAILURES = 5
 
+# Frame cache TTL: several modules capture within one tick (battle
+# strip, map locate, heal/stats threads). Each uncached read is a
+# full 1020x736 DirectShow grab + BGR->RGB conversion; reusing the
+# frame for 40ms cuts most of that churn while staying fresher
+# than the camera's own 30fps frame interval.
+_FRAME_CACHE_TTL = 0.04
+
 
 def _find_tibia_window():
     """HWND of the first visible window whose title starts with
@@ -101,6 +108,8 @@ class ObsCapture:
         self.camera_index = camera_index
         self._cap = None
         self._pending_frame = None
+        self._cached_rgb = None
+        self._cached_at = 0.0
         self._read_failures = 0
         self.backend_name = None
         self.frame_size = None
@@ -119,6 +128,8 @@ class ObsCapture:
                 pass
             self._cap = None
         self._pending_frame = None
+        self._cached_rgb = None
+        self._cached_at = 0.0
         self._read_failures = 0
         self.backend_name = None
         self.requested_size = None
@@ -279,6 +290,11 @@ class ObsCapture:
         module expect RGB (the same values pyautogui.pixel/screenshot
         return). Reads the device directly on each call (no
         background thread)."""
+        if (
+            self._cached_rgb is not None
+            and time.monotonic() - self._cached_at < _FRAME_CACHE_TTL
+        ):
+            return self._cached_rgb
         if not self._open():
             return None
         if self._pending_frame is not None:
@@ -310,7 +326,9 @@ class ObsCapture:
         try:
             height, width = frame.shape[0], frame.shape[1]
             self.frame_size = (int(width), int(height))
-            if float(frame.mean()) == 0.0:
+            # Subsampled black check: full-frame mean() over
+            # 1020x736 every read is pure CPU burn for a yes/no.
+            if float(frame[::16, ::16].mean()) == 0.0:
                 # A fully black frame means the device is delivering
                 # nothing useful (wrong device, OBS source hidden, or
                 # a backend that cannot see the virtual camera). Say
@@ -330,6 +348,8 @@ class ObsCapture:
             self.last_error = f"frame conversion failed: {e!r}"
             return None
         self.last_error = None
+        self._cached_rgb = rgb
+        self._cached_at = time.monotonic()
         return rgb
 
     def client_rect(self):
@@ -511,17 +531,29 @@ class ObsCapture:
         )
         if ox1 <= ox0 or oy1 <= oy0:
             return canvas
+        fx0, fy0 = ox0 - int(client.left), oy0 - int(client.top)
+        fx1, fy1 = fx0 + (ox1 - ox0), fy0 + (oy1 - oy0)
+        if frame.shape[1] == int(client.width) and frame.shape[0] == int(
+            client.height
+        ):
+            # Native size (the normal case): slice the NumPy frame
+            # first so PIL only ever sees the small region, not the
+            # full 1020x736 frame, every tick.
+            crop = Image.fromarray(frame[fy0:fy1, fx0:fx1].copy())
+            canvas.paste(
+                crop,
+                (ox0 - int(region.left), oy0 - int(region.top)),
+            )
+            crop.close()
+            return canvas
         img = Image.fromarray(frame)
         try:
-            if img.size != (int(client.width), int(client.height)):
-                resized = img.resize(
-                    (int(client.width), int(client.height)),
-                    Image.NEAREST,
-                )
-                img.close()
-                img = resized
-            fx0, fy0 = ox0 - int(client.left), oy0 - int(client.top)
-            fx1, fy1 = fx0 + (ox1 - ox0), fy0 + (oy1 - oy0)
+            resized = img.resize(
+                (int(client.width), int(client.height)),
+                Image.NEAREST,
+            )
+            img.close()
+            img = resized
             crop = img.crop((fx0, fy0, fx1, fy1))
             canvas.paste(
                 crop,
