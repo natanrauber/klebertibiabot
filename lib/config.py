@@ -43,6 +43,9 @@ screenCenterX = 0
 screenCenterY = 0
 sqmSize = 0
 LOOT_KEY: Key | KeyCode = Key.backspace
+# Tibia.com quick loot: Alt+Q loots all corpses around the character,
+# so no Alt+click sweep over the 9 SQMs is needed there.
+LOOT_ALT_KEY: Key | KeyCode = KeyCode.from_char('q')
 
 # Walk
 walk: bool = False

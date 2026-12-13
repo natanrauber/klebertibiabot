@@ -2,7 +2,7 @@ import random
 import time
 from typing import Any
 
-from lib.config import Config
+from lib.config import LOOT_ALT_KEY, Config
 from lib.utils.console import Console
 from lib.utils.keyboard import Key, Keyboard
 from lib.utils.mouse import Mouse
@@ -25,6 +25,18 @@ def loot() -> None:
     if Mouse.is_locked():
         time.sleep(0.1)
         return loot()
+    if not Config.getOTServer():
+        # Tibia.com: Alt+Q quick-loots every corpse around the character;
+        # no need to Alt+click each of the 9 SQMs.
+        Console.log("Loot: Alt+Q")
+        Mouse.lock(True)
+        time.sleep(0.1)
+        Keyboard.hold(Key.alt)
+        Keyboard.press(LOOT_ALT_KEY)
+        Keyboard.release(Key.alt)
+        Mouse.lock(False)
+        setHasLoot(False)
+        return
     Console.log("looting...")
     Mouse.lock(True)
     _initPos = Mouse.get_pos()
