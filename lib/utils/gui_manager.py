@@ -65,20 +65,6 @@ class GUIManager:
         )
         return box
 
-    @staticmethod
-    def _default_container() -> str:
-        """Default container: "backpack" (exact label from the
-        containers folder, e.g. "Backpack"), not whatever the
-        filesystem listing happens to return first."""
-        containers = GameUI.getContainerList()
-        for container in containers:
-            if container.lower() == "backpack":
-                return container
-        for container in containers:
-            if container:
-                return container
-        return ""
-
     def __init__(self):
         # Layout is applied at startup only; reload/server/monitor
         # switches preserve geometry. reload() can fire from
@@ -300,9 +286,12 @@ class GUIManager:
             getHuntList(),
             self.selectHunt,
         )
+        # Container defaults to empty too: no container is
+        # pre-selected, and Drop cannot be enabled until one is
+        # (see toggleDrop).
         self.selected_container = tk.StringVar(self.frame)
-        self.selected_container.set(self._default_container())
-        GameUI.setContainer(self._default_container())
+        self.selected_container.set("")
+        GameUI.setContainer("")
         self.dropdown_separator2 = ttk.Frame(
             self.dropdown_frame, height=10, width=8, style="Custom.TFrame"
         )
@@ -656,8 +645,9 @@ class GUIManager:
             checkbox.state(["!selected"])  # type: ignore
 
     def resetHuntAndContainer(self):
-        # Same defaults as startup: waypoints empty, container
-        # backpack. Empty waypoints also force Walk off.
+        # Same defaults as startup: waypoints and container both
+        # empty. Empty waypoints force Walk off, empty container
+        # forces Drop off.
         self.selected_hunt.set("")
         setHunt("")
         if Config.getWalk():
@@ -665,9 +655,13 @@ class GUIManager:
             self.option_vars[1].set(False)
             self.checkbox_walk.state(["!selected"])  # type: ignore
             Console.log("Walk: disabled (no waypoints selected)")
-        default_container = self._default_container()
-        self.selected_container.set(default_container)
-        GameUI.setContainer(default_container)
+        self.selected_container.set("")
+        GameUI.setContainer("")
+        if Config.getDrop():
+            Config.setDrop(False)
+            self.option_vars[3].set(False)
+            self.checkbox_drop.state(["!selected"])  # type: ignore
+            Console.log("Drop: disabled (no container selected)")
 
     def _tryEnable(self, checkbox, var, setter, locate, name):
         """Enable a module and run its setup; revert the checkbox on failure.
@@ -779,6 +773,12 @@ class GUIManager:
         Console.log(f"Eat: {Config.getEat()}")
 
     def toggleDrop(self):
+        if not Config.getDrop() and not self.selected_container.get().strip():
+            # No container selected: Drop has nowhere to look.
+            self.option_vars[3].set(False)
+            self.checkbox_drop.state(["!selected"])  # type: ignore
+            Console.log("Drop: select container first")
+            return
         self.checkbox_drop.state(  # type: ignore
             ["!selected" if Config.getDrop() else "selected"],
         )
@@ -871,8 +871,15 @@ class GUIManager:
             value = value.get()
         container = value.removeprefix("Container: ")
         GameUI.setContainer(container)
+        if not container.strip() and Config.getDrop():
+            Config.setDrop(False)
+            self.option_vars[3].set(False)
+            self.checkbox_drop.state(["!selected"])  # type: ignore
+            Console.log("Drop: disabled (no container selected)")
         self.reload()
-        Console.log(f"Selected container: {container}")
+        Console.log(
+            f"Selected container: {container if container.strip() else '(none)'}"
+        )
 
     def configure_widgets(self):
         style = ttk.Style(self.rootWindow)
