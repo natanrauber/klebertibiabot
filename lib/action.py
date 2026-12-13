@@ -11,6 +11,7 @@ from lib.modules.attack import (
 from lib.modules.clean import Cleaner, cleanerAmount
 from lib.modules.heal import Healer
 from lib.modules.loot import (
+    battle_clear,
     hasLoot,
     kill_loot_pending,
     loot,
@@ -115,30 +116,30 @@ def executeAction() -> None:
     if Config.getAttack():
         _has_target()
 
-    # Per-kill loot: kills are reported by attack.py death signals
-    # (bar jump / bar gone / row count drop / outline moved) during
-    # _has_target()/_is_attacking() above, because the client
-    # auto-attacks the next creature and isAttacking never goes
-    # False between kills. note_attack_state is only the fallback
-    # transition signal. A pending kill loot has top priority: it
-    # runs even while isAttacking (Alt+Q on the corpse while the
-    # client already attacks the next creature), always before the
-    # bot issues its next attack/strike/walk. If the minimum loot
-    # interval has not elapsed, wait this tick instead of attacking
-    # first -- loot must never lose the race to retargeting.
+    # Loot only after killing all mobs: a kill arms a pending
+    # loot (attack.py death signals / note_attack_state fallback,
+    # which fire even under client auto-retarget), but it runs
+    # only once the battle list is clear -- no target present
+    # and not attacking. While mobs remain, fall through to
+    # attack/strike so the fight continues; the pending flag
+    # survives until the last mob dies, then one loot sweeps
+    # every corpse. If clear but the minimum interval has not
+    # elapsed, wait this tick instead of walking away.
     if Config.getAttack() and Config.getLoot():
         note_attack_state(_is_attacking())
 
     if Config.getLoot() and kill_loot_pending():
-        if loot_due():
-            resources.set_current_action('loot')
-            return loot(reason="kill")
-        return
+        if battle_clear(_has_target(), _is_attacking()):
+            if loot_due():
+                resources.set_current_action('loot')
+                return loot(reason="battle clear")
+            return
+        # Mobs remain: keep fighting, loot stays pending.
 
     if (
         Config.getLoot()
         and hasLoot()
-        and not _is_attacking()
+        and battle_clear(_has_target(), _is_attacking())
         and loot_due()
     ):
         resources.set_current_action('loot')
@@ -157,9 +158,11 @@ def executeAction() -> None:
                 resources.set_current_action('strike')
                 return Strike.use()
         else:
-            if not hasLoot():
-                resources.set_current_action('attack')
-                return attack()
+            # Attack even with loot pending: loot is deferred
+            # until every mob is dead, so it must not block
+            # engaging the next creature.
+            resources.set_current_action('attack')
+            return attack()
 
     if Config.getWalk() and not walkOnCooldown():
         if Config.getAttack() and _has_target():
