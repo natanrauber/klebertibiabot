@@ -63,7 +63,13 @@ def _obs_screenshot(region):
             Config.getMonitorHeight(),
         )
         obs = _obs_capture()
-        img = obs.composite(monitor)
+        # Region requests (the per-tick battle strip) composite only
+        # that region; building a full-monitor canvas and cropping
+        # it every tick churns PIL buffers for nothing.
+        if region is not None and hasattr(obs, "composite_region"):
+            img = obs.composite_region(monitor, region)
+        else:
+            img = obs.composite(monitor)
     except Exception as e:  # noqa: BLE001 - any OBS failure falls back
         img = None
         if obs is not None and not obs.last_error:
@@ -85,12 +91,15 @@ def _obs_screenshot(region):
         _obs_active_logged = True
     if region is None:
         return img
+    if img.size == (int(region.width), int(region.height)):
+        # composite_region already built exactly this region.
+        return img
     # Crop to the requested region (monitor-relative). PIL crop pads
     # out-of-bounds areas with black, like a screenshot of an empty
     # area would.
     rel_left = int(region.left) - Config.getMonitorX()
     rel_top = int(region.top) - Config.getMonitorY()
-    return img.crop(
+    cropped = img.crop(
         (
             rel_left,
             rel_top,
@@ -98,6 +107,8 @@ def _obs_screenshot(region):
             rel_top + int(region.height),
         )
     )
+    img.close()
+    return cropped
 
 
 def _load_template(image: str, grayscale: bool):
@@ -172,13 +183,20 @@ class ImageLocator:
         match several templates share the result instead of screenshotting
         once per template."""
         screenshot = ImageLocator.screenshot()
-        return cv2.cvtColor(np.array(screenshot), cv2.COLOR_RGB2BGR)
+        try:
+            return cv2.cvtColor(np.array(screenshot), cv2.COLOR_RGB2BGR)
+        finally:
+            screenshot.close()
 
     @staticmethod
     def screenshot_rgb():
         """The selected monitor as an RGB numpy array, for reading pixel
         values in memory (see pixel_at). RGB matches pyautogui.pixel."""
-        return np.array(ImageLocator.screenshot())
+        screenshot = ImageLocator.screenshot()
+        try:
+            return np.array(screenshot)
+        finally:
+            screenshot.close()
 
     @staticmethod
     def screenshot_region_rgb(region: Box) -> Optional[np.ndarray]:
@@ -199,7 +217,10 @@ class ImageLocator:
             image = ImageLocator.screenshot(region=region)
             if image is None:
                 return None
-            return np.array(image)
+            try:
+                return np.array(image)
+            finally:
+                image.close()
         except Exception:
             return None
 
@@ -213,10 +234,18 @@ class ImageLocator:
         that read a single pixel never bypass the capture source."""
         if Config.getCaptureSource() == "obs":
             try:
-                image = ImageLocator.screenshot()
+                # 1x1 region grab instead of a full-monitor composite
+                # per pixel read.
+                image = ImageLocator.screenshot(
+                    region=Box(int(x), int(y), 1, 1)
+                )
                 if image is None:
                     return None
-                return ImageLocator.pixel_at(np.array(image), x, y)
+                try:
+                    px = image.getpixel((0, 0))
+                    return (int(px[0]), int(px[1]), int(px[2]))
+                finally:
+                    image.close()
             except Exception:
                 return None
         try:

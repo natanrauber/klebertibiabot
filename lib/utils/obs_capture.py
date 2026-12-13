@@ -167,7 +167,14 @@ class ObsCapture:
         # without an explicit size the device may negotiate a small
         # default resolution, and a fixed large size makes OBS
         # upscale the source anisotropically (see module docstring).
-        props = [(getattr(cv2, "CAP_PROP_FPS", 5), _REQUEST_FPS)]
+        # Buffer size 1: only ever keep the newest frame. The
+        # default driver queue can accumulate stale frames (added
+        # latency, and memory held in the capture pipeline) when
+        # reads happen slower than the camera's frame rate.
+        props = [
+            (getattr(cv2, "CAP_PROP_BUFFERSIZE", 38), 1),
+            (getattr(cv2, "CAP_PROP_FPS", 5), _REQUEST_FPS),
+        ]
         if request_size is not None:
             props = [
                 (getattr(cv2, "CAP_PROP_FRAME_WIDTH", 3), request_size[0]),
@@ -455,11 +462,72 @@ class ObsCapture:
             int(monitor_box.top) + int(monitor_box.height),
         )
         if ox1 <= ox0 or oy1 <= oy0:
+            img.close()
             return canvas
         fx0, fy0 = ox0 - int(client.left), oy0 - int(client.top)
         fx1, fy1 = fx0 + (ox1 - ox0), fy0 + (oy1 - oy0)
+        crop = img.crop((fx0, fy0, fx1, fy1))
         canvas.paste(
-            img.crop((fx0, fy0, fx1, fy1)),
+            crop,
             (ox0 - int(monitor_box.left), oy0 - int(monitor_box.top)),
         )
+        # Release intermediates explicitly: at tick rate, relying on
+        # refcounting alone leaves PIL buffers to the allocator and
+        # fragments memory over a long run.
+        crop.close()
+        img.close()
+        return canvas
+
+    def composite_region(self, monitor_box: Box, region: Box):
+        """Like composite(), but only builds the requested region
+        (region in virtual-screen coordinates) instead of a full
+        monitor canvas. The per-tick battle strip is 40px wide;
+        compositing 1366x768 and cropping it every tick churns
+        megabytes of PIL buffers per second for nothing. Returns a
+        PIL Image of region size (black where the client area does
+        not cover the region), or None on failure."""
+        frame = self.read_frame()
+        if frame is None:
+            return None
+        client = self.client_rect()
+        if client is None:
+            return None
+        self.last_error = None
+        canvas = Image.new(
+            "RGB",
+            (int(region.width), int(region.height)),
+            (0, 0, 0),
+        )
+        # Intersection of client area and requested region.
+        ox0 = max(int(client.left), int(region.left))
+        oy0 = max(int(client.top), int(region.top))
+        ox1 = min(
+            int(client.left) + int(client.width),
+            int(region.left) + int(region.width),
+        )
+        oy1 = min(
+            int(client.top) + int(client.height),
+            int(region.top) + int(region.height),
+        )
+        if ox1 <= ox0 or oy1 <= oy0:
+            return canvas
+        img = Image.fromarray(frame)
+        try:
+            if img.size != (int(client.width), int(client.height)):
+                resized = img.resize(
+                    (int(client.width), int(client.height)),
+                    Image.NEAREST,
+                )
+                img.close()
+                img = resized
+            fx0, fy0 = ox0 - int(client.left), oy0 - int(client.top)
+            fx1, fy1 = fx0 + (ox1 - ox0), fy0 + (oy1 - oy0)
+            crop = img.crop((fx0, fy0, fx1, fy1))
+            canvas.paste(
+                crop,
+                (ox0 - int(region.left), oy0 - int(region.top)),
+            )
+            crop.close()
+        finally:
+            img.close()
         return canvas

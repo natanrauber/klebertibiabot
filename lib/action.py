@@ -14,11 +14,16 @@ from lib.modules.loot import hasLoot, loot
 from lib.modules.stats_worker import StatsWorker
 from lib.modules.strike import Strike
 from lib.modules.walk import walk, walkOnCooldown
+from lib.utils import resources
 from lib.utils.status import Status
 from lib.utils.window_manager import WindowManager
 
 
 def executeAction() -> None:
+    # Cheap time check; logs RSS/CPU once a minute (and a baseline on
+    # the first tick) so a memory leak shows up in the log as steady
+    # growth instead of a mysterious slowdown/crash.
+    resources.maybe_log()
     if not WindowManager.isActive("Tibia"):
         WindowManager.activate("Tibia -")
     # Projector window only exists in the Tibia.com screen-capture
@@ -91,6 +96,13 @@ def executeAction() -> None:
             _attacking = isAttacking(frame=_f, frame_origin=_o)
             _attacking_known = True
         return _attacking
+
+    # Evaluate hasTarget BEFORE isAttacking/loot: when the target
+    # died and a new creature took the first battle row, hasTarget
+    # clears the dead target's outline memory, so this same tick can
+    # loot and the next can attack instead of waiting out the memory.
+    if Config.getAttack():
+        _has_target()
 
     if Config.getLoot() and hasLoot() and not _is_attacking():
         return loot()

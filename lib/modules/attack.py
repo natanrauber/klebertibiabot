@@ -43,6 +43,32 @@ ATTACK_GRACE_SECONDS = 1.0
 ATTACK_OUTLINE_MEMORY_SECONDS = 2.5
 ATTACK_TIMEOUT_SECONDS = 20
 
+# Retargeting after a kill (2026-12-12 test: ~5s to attack the next
+# creature). When the target dies and the next creature is already in
+# the battle list, the first-row HP bar never disappears, so hasTarget
+# stays True and only the red outline vanishes. The outline memory
+# above then keeps isAttacking reporting True for 2.5s (blocking both
+# loot and the next attack), loot takes another ~1-2s, and attack()
+# sleeps 0.5s before pressing -- ~5s total. Two death signals cut
+# that short without reintroducing the toggle cycle:
+# 1. The HP bar signature jumps: a dying creature's bar is short
+#    and/or red-orange; the next creature's is long and green. A
+#    large length increase (or color-rank recovery) between ticks
+#    means a NEW creature occupies the first row, so grace/memory
+#    from the dead one are cleared immediately.
+# 2. The outline is absent continuously for
+#    ATTACK_OUTLINE_ABSENT_SECONDS after having been seen. A flicker
+#    is a frame or two; 0.8s of absence means the attack really
+#    ended (death), so the remaining memory is dropped. The grace
+#    period after issuing is NOT shortened by this: an outline that
+#    has not rendered yet is still protected for the full grace.
+ATTACK_OUTLINE_ABSENT_SECONDS = 0.8
+_BAR_JUMP_PIXELS = 25
+_outline_absent_since: float | None = None
+_prev_bar_present: bool | None = None
+_prev_bar_length: int | None = None
+_prev_bar_color_rank: int | None = None
+
 # Width of the battle strip captured per tick. hasTarget samples the HP
 # bar at battle.left + 26 (Pagodera) / +28..+32 (Tibia.com) and
 # isAttacking reads the outline column at battle.left + 22 (+23 on
@@ -161,6 +187,56 @@ def _is_bar_color(pixel) -> bool:
     return max(pixel) - min(pixel) >= 40 and max(pixel) >= 50
 
 
+def _bar_color_rank(pixel) -> int:
+    # HP-bar color by HP%: green (full) > yellow > orange > red.
+    # Rank only needs to order "healthier than", not identify exactly.
+    r, g = pixel[0], pixel[1]
+    if g >= r:
+        return 3
+    if g >= 0.6 * r:
+        return 2
+    if g >= 0.3 * r:
+        return 1
+    return 0
+
+
+def _bar_signature(frame, frame_origin):
+    """(length, color_rank) of the first-row HP bar in the battle
+    strip, or (None, None) when no bar is drawn. Length is the last
+    bar-colored pixel offset from the bar start; the bar depletes
+    right-to-left, so length tracks HP%. Used to spot a new creature
+    replacing a dead one in the first row (see retarget notes)."""
+    if frame is None or _target_pixel_x is None:
+        return None, None
+    length = None
+    rank = None
+    for dx in range(140):
+        px = _frame_pixel(
+            frame, frame_origin[0], frame_origin[1],
+            _target_pixel_x + dx, _target_pixel_y,
+        )
+        if px is not None and _is_bar_color(px):
+            length = dx + 1
+            if rank is None:
+                rank = _bar_color_rank(px)
+    return length, rank
+
+
+def _clear_attack_timing(reason: str) -> None:
+    global _attack_start_time, _last_attack_issued_at
+    global _last_outline_seen_at, _outline_absent_since
+    if (
+        _attack_start_time is not None
+        or _last_attack_issued_at is not None
+        or _last_outline_seen_at is not None
+    ):
+        Console.log(f"Retarget: {reason}, attacking next creature")
+    _attack_start_time = None
+    _last_attack_issued_at = None
+    _last_outline_seen_at = None
+    _outline_absent_since = None
+
+
 def hasTarget(frame=None, frame_origin=(0, 0)):
     if _target_pixel_x is None or _target_pixel_y is None:
         # Attack setup never ran (e.g. Walk-only run calling in from
@@ -173,6 +249,8 @@ def hasTarget(frame=None, frame_origin=(0, 0)):
     # screenshot per call. Without a frame, fall back to a direct read
     # through ImageLocator.read_pixel so the OBS capture source is
     # honoured (pyautogui.pixel would read the real, black, screen).
+    _bar_length = None
+    _bar_rank = None
     if Config.getOTServer():
         # Pagodera: original single-pixel check, unchanged.
         if frame is not None:
@@ -215,6 +293,8 @@ def hasTarget(frame=None, frame_origin=(0, 0)):
             ]
             _hasTarget = len(_bar) >= 2
             _pixel = f"bar samples {_samples} ({len(_bar)}/5 bar-colored)"
+            if _hasTarget:
+                _bar_length, _bar_rank = _bar_signature(frame, frame_origin)
         else:
             # Capture failed: single direct read at the bar start,
             # same bar-color test (no 5x screenshot fallback).
@@ -224,12 +304,45 @@ def hasTarget(frame=None, frame_origin=(0, 0)):
             _hasTarget = _is_bar_color(_pixel)
             _pixel = f"bar pixel {_pixel}"
     global _attack_start_time, _last_attack_issued_at, _last_outline_seen_at
+    global _prev_bar_present, _prev_bar_length, _prev_bar_color_rank
     if not _hasTarget:
         _attack_start_time = None
         _last_attack_issued_at = None
         _last_outline_seen_at = None
+        _prev_bar_present = False
+        _prev_bar_length = None
+        _prev_bar_color_rank = None
         _log_has_target(False, _pixel)
         return False
+    # Retarget fast path (see notes at ATTACK_OUTLINE_ABSENT_SECONDS):
+    # bar gone -> present, or bar signature jumped up (dead creature
+    # replaced by a fresh one in the first row). Clear the dead
+    # target's grace/memory now so loot/next attack are not delayed.
+    # Same-creature flicker does not jump the bar, so the toggle
+    # protection stays intact.
+    if _prev_bar_present is False:
+        _clear_attack_timing("new target appeared")
+    elif (
+        _bar_length is not None
+        and _prev_bar_length is not None
+        and (
+            _bar_length - _prev_bar_length >= _BAR_JUMP_PIXELS
+            or (
+                _bar_rank is not None
+                and _prev_bar_color_rank is not None
+                and _bar_rank - _prev_bar_color_rank >= 2
+                and _bar_length - _prev_bar_length >= 10
+            )
+        )
+    ):
+        _clear_attack_timing(
+            f"HP bar jumped {_prev_bar_length}->{_bar_length}px "
+            "(previous target died)"
+        )
+    _prev_bar_present = True
+    if _bar_length is not None:
+        _prev_bar_length = _bar_length
+        _prev_bar_color_rank = _bar_rank
     if _attack_start_time is not None:
         _elapsed = time.monotonic() - _attack_start_time
         if ATTACK_TIMEOUT_SECONDS < _elapsed < 2 * ATTACK_TIMEOUT_SECONDS:
@@ -326,6 +439,7 @@ def isAttacking(frame=None, frame_origin=(0, 0)):
     # at most one tick old; the grace/memory logic below covers the
     # outline not having rendered into it yet.
     global _last_outline_seen_at, _timeout_pressed_for
+    global _outline_absent_since
     if frame is None:
         frame, ox, oy = capture_battle_frame()
         frame_origin = (ox, oy)
@@ -351,8 +465,22 @@ def isAttacking(frame=None, frame_origin=(0, 0)):
     detail = _scan_red_outline(frame, frame_origin, battle)
     if detail is not None:
         _last_outline_seen_at = now
+        _outline_absent_since = None
         _log_is_attacking(True, detail)
         return True
+    if _outline_absent_since is None:
+        _outline_absent_since = now
+    if (
+        _last_outline_seen_at is not None
+        and now - _outline_absent_since >= ATTACK_OUTLINE_ABSENT_SECONDS
+    ):
+        # Outline was seen, then continuously absent: the target
+        # died (or the attack really ended). Drop the remaining
+        # outline memory instead of blocking loot/retarget for the
+        # full 2.5s. Grace after issuing is unaffected (handled
+        # below, and _last_outline_seen_at is None until the outline
+        # has actually rendered once).
+        _last_outline_seen_at = None
     if (
         _last_attack_issued_at is not None
         and now - _last_attack_issued_at < ATTACK_GRACE_SECONDS
@@ -387,9 +515,11 @@ def attack():
     Keyboard.press(STOP_ALL_ACTIONS_KEY)
     time.sleep(0.5)
     global _attack_start_time, _last_attack_issued_at, _last_outline_seen_at
+    global _outline_absent_since
     _attack_start_time = time.monotonic()
     _last_attack_issued_at = _attack_start_time
     _last_outline_seen_at = None
+    _outline_absent_since = None
     Console.log("attacking...")
     Keyboard.press(ATTACK_KEY)
     setHasLoot(True)
