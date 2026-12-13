@@ -383,13 +383,23 @@ class ImageLocator:
         region: Box,
         grayscale: bool = False,
         confidence: float = 0.9,
+        screenshot=None,
     ) -> Optional[Box]:
+        # screenshot is an optional pre-captured RGB array of the
+        # region (from screenshot_region_rgb()). Callers matching
+        # many templates against one region (the drop cleaner scans
+        # half the blacklist per pass) capture once and share it
+        # instead of recapturing the region for every template.
         # OBS source: pyautogui.locateOnScreen screenshots the real
         # screen itself, so it would see the black BattlEye window.
         # Match against a crop of the composited OBS image instead,
         # with the same semantics (first match, Box in screen coords).
-        if Config.getCaptureSource() == "obs":
-            crop = ImageLocator.screenshot_region_rgb(region)
+        if screenshot is not None or Config.getCaptureSource() == "obs":
+            crop = (
+                screenshot
+                if screenshot is not None
+                else ImageLocator.screenshot_region_rgb(region)
+            )
             if crop is None:
                 return None
             if grayscale:
