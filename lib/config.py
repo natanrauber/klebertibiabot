@@ -312,6 +312,8 @@ class Config:
         ring = value
         if ring is False:
             FolderManager.delete_file(f"{Dir.SESSION}/ring_slot.png")
+            if Config.anyStat() is False:
+                FolderManager.delete_file(f"{Dir.SESSION}/stats_window.png")
 
     # Utura
     @staticmethod
@@ -339,9 +341,16 @@ class Config:
 
     @staticmethod
     def anyStat() -> bool:
+        # Every module StatsWorker drives: Eat/Haste/Utura read the stats
+        # window, Ring reads the ring slot, but all four run in that
+        # worker, which is gated on anyStat() (lib/action.py and the
+        # worker loop). Omitting Ring meant a ring-only setup never
+        # started the worker, so the ring was never equipped/removed.
         if Config.getEat():
             return True
         if Config.getHaste():
+            return True
+        if Config.getRing():
             return True
         if Config.getUtura():
             return True
