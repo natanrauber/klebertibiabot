@@ -1,5 +1,4 @@
 import time
-from datetime import datetime
 
 from pyscreeze import Box
 
@@ -18,7 +17,31 @@ _enabled = True  # local controller, keep this on
 # "not located yet" as "no target", never crash the main loop.
 _target_pixel_x: int | None = None
 _target_pixel_y: int | None = None
-_attack_start_time = datetime.now()
+
+# Attack timing, all time.monotonic() timestamps (None = not set).
+# _attack_start_time: when attack() last issued an attack. It must
+# never be a sentinel datetime: the old code reset it to
+# datetime(1, 1, 1) when no target, and (now - sentinel).seconds is
+# the seconds component modulo a day, so the 20s timeout fired at
+# random wall-clock moments -- hasTarget logged False with a full HP
+# bar present, and isAttacking pressed STOP_ALL_ACTIONS ("attack
+# timeout") on a fresh target, stopping the attack it had just
+# started.
+_attack_start_time: float | None = None
+_last_attack_issued_at: float | None = None
+_last_outline_seen_at: float | None = None
+_timeout_pressed_for: float | None = None
+
+# After issuing an attack, the red outline takes a moment to render
+# (client + OBS frame latency). Re-checking isAttacking immediately
+# reads "not attacking" and re-clicks, which toggles the attack OFF
+# -- the start/stop/start cycling seen 2026-12-12. Within the grace
+# period after issuing, and for a short memory after the outline was
+# last seen (it can flicker out of individual frames), isAttacking
+# reports True instead of inviting a re-click.
+ATTACK_GRACE_SECONDS = 1.0
+ATTACK_OUTLINE_MEMORY_SECONDS = 2.5
+ATTACK_TIMEOUT_SECONDS = 20
 
 # Width of the battle strip captured per tick. hasTarget samples the HP
 # bar at battle.left + 26 (Pagodera) / +28..+32 (Tibia.com) and
@@ -200,15 +223,24 @@ def hasTarget(frame=None, frame_origin=(0, 0)):
                 return False
             _hasTarget = _is_bar_color(_pixel)
             _pixel = f"bar pixel {_pixel}"
+    global _attack_start_time, _last_attack_issued_at, _last_outline_seen_at
     if not _hasTarget:
-        global _attack_start_time
-        _attack_start_time = datetime(1, 1, 1)
+        _attack_start_time = None
+        _last_attack_issued_at = None
+        _last_outline_seen_at = None
         _log_has_target(False, _pixel)
         return False
-    time = datetime.now() - _attack_start_time
-    if time.seconds > 20 and time.seconds < 40:
-        _log_has_target(False, _pixel)
-        return False
+    if _attack_start_time is not None:
+        _elapsed = time.monotonic() - _attack_start_time
+        if ATTACK_TIMEOUT_SECONDS < _elapsed < 2 * ATTACK_TIMEOUT_SECONDS:
+            # Attacking the same target for over the timeout: report
+            # no target for a while so walk/loot can take over. The
+            # log says why, so it never reads as a pixel misread.
+            _log_has_target(
+                False, f"{_pixel} (attack timeout window, "
+                f"{_elapsed:.0f}s on target)"
+            )
+            return False
     _log_has_target(True, _pixel)
     return True
 
@@ -245,71 +277,99 @@ def _is_red_outline(pixel) -> bool:
     return pixel[0] >= 90 and pixel[0] > 2 * pixel[1]
 
 
+def _scan_red_outline(frame, frame_origin, battle):
+    """Detail string when the red attack outline is present in the
+    battle strip, else None. Tibia.com: dark-red outline right edge is
+    a ~20px vertical run in columns +23..+25; require a >=10px
+    consecutive run in one column, scanning only the frame edge, never
+    the icon interior, so stray red sprite pixels cannot
+    false-positive. A black frame (selected, not attacked) never
+    counts. Pagodera: bright red frame pixel (R>250) in column +22."""
+    column_x = int(battle.left + _attacking_column_offset())
+    if Config.getOTServer():
+        rows = [
+            int(battle.top + (i * 20))
+            for i in range(int(battle.height / 20))
+        ]
+        for row_y in rows:
+            _pixel = _frame_pixel(
+                frame, frame_origin[0], frame_origin[1], column_x, row_y
+            )
+            if _pixel is not None and _is_attack_indicator(_pixel):
+                return f"column x={column_x} pixel at y={row_y} = {_pixel}"
+        return None
+    for scan_x in range(column_x, column_x + 3):
+        run = 0
+        run_start = None
+        for row_y in range(int(battle.top), int(battle.top + battle.height)):
+            _pixel = _frame_pixel(
+                frame, frame_origin[0], frame_origin[1], scan_x, row_y
+            )
+            if _pixel is not None and _is_red_outline(_pixel):
+                if run == 0:
+                    run_start = row_y
+                run += 1
+            else:
+                run = 0
+                run_start = None
+            if run >= 10:
+                return (
+                    f"column x={scan_x} red outline run "
+                    f"y={run_start}..{row_y}"
+                )
+    return None
+
+
 def isAttacking(frame=None, frame_origin=(0, 0)):
-    # Without a frame, capture a fresh battle strip (one small region grab)
-    # instead of a full-screen screenshot per pixel. Both passes read from
-    # the same frame; the next tick re-captures, so the data is at most one
-    # tick old.
+    # Without a frame, capture a fresh battle strip (one small region
+    # grab) instead of a full-screen screenshot per pixel. The frame is
+    # at most one tick old; the grace/memory logic below covers the
+    # outline not having rendered into it yet.
+    global _last_outline_seen_at, _timeout_pressed_for
     if frame is None:
         frame, ox, oy = capture_battle_frame()
         frame_origin = (ox, oy)
         if frame is None:
             return False
-    for _ in range(2):
-        if (datetime.now() - _attack_start_time).seconds > 20:
+    battle = GameUI.getBattleWindow()
+    if battle is None or battle.width <= 0 or battle.height <= 0:
+        return False
+    now = time.monotonic()
+    elapsed = (
+        now - _attack_start_time if _attack_start_time is not None else None
+    )
+    if elapsed is not None and elapsed > ATTACK_TIMEOUT_SECONDS:
+        # On the same target past the timeout: stop actions once and
+        # report not attacking, so walk/loot can take over. Only fires
+        # when an attack was actually issued (start time set) -- never
+        # on a fresh target.
+        if _timeout_pressed_for != _attack_start_time:
+            _timeout_pressed_for = _attack_start_time
             Keyboard.press(STOP_ALL_ACTIONS_KEY)
-            _log_is_attacking(False, "attack timeout")
-            return False
-        battle = GameUI.getBattleWindow()
-        if battle is None or battle.width <= 0 or battle.height <= 0:
-            return False
-        column_x = int(battle.left + _attacking_column_offset())
-        if Config.getOTServer():
-            rows = [int(battle.top + (i * 20)) for i in range(int(battle.height / 20))]
-            for row_y in rows:
-                _pixel = _frame_pixel(
-                    frame, frame_origin[0], frame_origin[1], column_x, row_y
-                )
-                if _pixel is None:
-                    continue
-                if _is_attack_indicator(_pixel):
-                    _log_is_attacking(
-                        True, f"column x={column_x} pixel at y={row_y} = {_pixel}"
-                    )
-                    return True
-        else:
-            # Tibia.com: being attacked shows as a dark-red outline
-            # around the creature icon; its right edge is a ~20px
-            # vertical run in columns +23..+25. Scan every row of
-            # those columns (strip already in memory) and require a
-            # >=10px consecutive red run in one column, so stray red
-            # sprite pixels cannot false-positive. The scan stays on
-            # the frame edge, never the icon interior. A black frame
-            # (selected, not attacked) never counts.
-            for scan_x in range(column_x, column_x + 3):
-                run = 0
-                run_start = None
-                for row_y in range(
-                    int(battle.top), int(battle.top + battle.height)
-                ):
-                    _pixel = _frame_pixel(
-                        frame, frame_origin[0], frame_origin[1], scan_x, row_y
-                    )
-                    if _pixel is not None and _is_red_outline(_pixel):
-                        if run == 0:
-                            run_start = row_y
-                        run += 1
-                    else:
-                        run = 0
-                        run_start = None
-                    if run >= 10:
-                        _log_is_attacking(
-                            True,
-                            f"column x={scan_x} red outline run "
-                            f"y={run_start}..{row_y}",
-                        )
-                        return True
-        time.sleep(0.05)
+        _log_is_attacking(False, "attack timeout")
+        return False
+    detail = _scan_red_outline(frame, frame_origin, battle)
+    if detail is not None:
+        _last_outline_seen_at = now
+        _log_is_attacking(True, detail)
+        return True
+    if (
+        _last_attack_issued_at is not None
+        and now - _last_attack_issued_at < ATTACK_GRACE_SECONDS
+    ):
+        # Attack just issued; the outline may not have rendered into
+        # this frame yet. Report attacking-in-progress rather than
+        # inviting a re-click that would toggle the attack off.
+        _log_is_attacking(True, "attack grace period")
+        return True
+    if (
+        _last_outline_seen_at is not None
+        and now - _last_outline_seen_at < ATTACK_OUTLINE_MEMORY_SECONDS
+    ):
+        # Outline seen moments ago but missing from this frame
+        # (flicker / frame latency). Same reasoning: do not re-click.
+        _log_is_attacking(True, "red outline seen recently")
+        return True
     _log_is_attacking(False, "no red outline in column")
     return False
 
@@ -326,8 +386,10 @@ def attack():
         return
     Keyboard.press(STOP_ALL_ACTIONS_KEY)
     time.sleep(0.5)
-    global _attack_start_time
-    _attack_start_time = datetime.now()
+    global _attack_start_time, _last_attack_issued_at, _last_outline_seen_at
+    _attack_start_time = time.monotonic()
+    _last_attack_issued_at = _attack_start_time
+    _last_outline_seen_at = None
     Console.log("attacking...")
     Keyboard.press(ATTACK_KEY)
     setHasLoot(True)
