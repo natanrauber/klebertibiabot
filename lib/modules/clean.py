@@ -25,12 +25,16 @@ from lib.utils.status import Status
 # new item = detected within ~one poll + one scan pass. A forced
 # full scan every CLEANER_SCAN_INTERVAL_SECONDS is the safety net
 # in case a change slips past the signature. After a drop the
-# next pass is immediate (contents shifted, more may follow).
+# cleaner waits CLEANER_DROP_SETTLE_SECONDS before rescanning
+# (contents shifted, more may follow).
 CLEANER_POLL_INTERVAL_SECONDS = 0.25
 CLEANER_SCAN_INTERVAL_SECONDS = 3.0
-# Settle time after a drag-drop before the mouse is released for
-# other modules; was 0.5s of pure latency per dropped item.
-CLEANER_DROP_SETTLE_SECONDS = 0.2
+# Settle time after each successful drop, before the next
+# scan/drop attempt: detection is fast enough that without this
+# the cleaner repeated the drop action faster than the game
+# could process it (Natan, 2026-12-13). Detection itself
+# (poll/signature) is unchanged -- only the post-drop wait.
+CLEANER_DROP_SETTLE_SECONDS = 1.0
 
 _active_cleaners: list[int] = []
 _last_checked: list[int] = []
@@ -201,7 +205,9 @@ def _scan_once(
                             recent.remove(_image)
                         recent.insert(0, _image)
                         del recent[5:]
-                        time.sleep(CLEANER_DROP_SETTLE_SECONDS)
+                        # Let the game process the drop before any
+                        # next scan/drop; interruptible by pause.
+                        _sleep_interruptible(CLEANER_DROP_SETTLE_SECONDS)
                         # Contents shifted: forget the signature so
                         # the immediate rescan really rescans.
                         signatures.pop(_key, None)
