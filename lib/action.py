@@ -21,8 +21,11 @@ from lib.modules.stats_worker import StatsWorker
 from lib.modules.strike import Strike
 from lib.modules.walk import walk, walkOnCooldown
 from lib.utils import resources
+from lib.utils.console import Console
 from lib.utils.status import Status
 from lib.utils.window_manager import WindowManager
+
+_last_hold_log_at = 0.0
 
 
 def executeAction() -> None:
@@ -141,8 +144,15 @@ def executeAction() -> None:
         resources.set_current_action('loot')
         return loot(reason="no longer attacking")
 
-    if Config.getAttack() and isAttackEnabled() and _has_target():
-        if _is_attacking():
+    # Attacking implies a creature exists even when hasTarget reads
+    # False (1-HP bar too small/dark to sample): treat isAttacking
+    # as a target for action priority so the bot never walks away
+    # from a creature it is still hitting.
+    _attacking_now = Config.getAttack() and _is_attacking()
+    if Config.getAttack() and isAttackEnabled() and (
+        _has_target() or _attacking_now
+    ):
+        if _attacking_now:
             if Config.getStrike() and not Strike.onCooldown():
                 resources.set_current_action('strike')
                 return Strike.use()
@@ -153,6 +163,16 @@ def executeAction() -> None:
 
     if Config.getWalk() and not walkOnCooldown():
         if Config.getAttack() and _has_target():
+            return
+        if _attacking_now:
+            global _last_hold_log_at
+            _now = time.monotonic()
+            if _now - _last_hold_log_at >= 5.0:
+                _last_hold_log_at = _now
+                Console.log(
+                    "hasTarget: False but isAttacking True "
+                    "— holding position"
+                )
             return
         if Config.getLoot() and hasLoot():
             return

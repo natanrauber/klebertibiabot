@@ -195,12 +195,25 @@ def _frame_pixel(frame, origin_x, origin_y, x, y):
     return (int(px[0]), int(px[1]), int(px[2]))
 
 
+def _is_dark_red_bar(pixel) -> bool:
+    # 1-HP bar: 1-2px wide, dark red almost black (e.g. ~(45,10,10)
+    # or ~(70,20,15)). Too dark for the saturation rule below, so
+    # accept strongly red-dominant pixels: gray background (~70,70,70),
+    # empty track and the black selected frame are achromatic, and
+    # the bar's dark edge (0,22,0) is green-dominant -- none pass.
+    r, g, b = pixel
+    return r >= 35 and r > 2 * g and r > 2 * b
+
+
 def _is_bar_color(pixel) -> bool:
     # HP bar colors (green/yellow/orange/red/dark red, by HP%) are all
     # saturated: a large spread between the strongest and weakest
     # channel. The battle window background and empty bar track are
     # achromatic gray (spread ~0), and the bar's dark edge (0,22,0,
-    # spread 22) stays below the threshold too.
+    # spread 22) stays below the threshold too. The 1-HP dark-red
+    # bar is the exception: near-black, caught by _is_dark_red_bar.
+    if _is_dark_red_bar(pixel):
+        return True
     return max(pixel) - min(pixel) >= 40 and max(pixel) >= 50
 
 
@@ -260,9 +273,15 @@ def _battle_row_count(frame, frame_origin):
             )
             for dx in range(5)
         ]
+        # A 1-HP row's bar is 1-2px: one dark-red pixel at the bar
+        # start counts, else the row vanishing at 1 HP would read
+        # as a kill (row-count drop) while the creature still lives.
         if sum(
             1 for sp in samples if sp is not None and _is_bar_color(sp)
-        ) >= 2:
+        ) >= 2 or any(
+            sp is not None and _is_dark_red_bar(sp)
+            for sp in samples[:2]
+        ):
             count += 1
         row += 1
     return count
@@ -337,8 +356,17 @@ def hasTarget(frame=None, frame_origin=(0, 0)):
                 sp for sp in _samples
                 if sp is not None and _is_bar_color(sp)
             ]
-            _hasTarget = len(_bar) >= 2
+            # 1-HP bar is only 1-2px wide: a single dark-red pixel
+            # at the bar start (+28/+29) is a living creature, even
+            # though it cannot reach 2/5 bar-colored samples.
+            _one_hp = any(
+                sp is not None and _is_dark_red_bar(sp)
+                for sp in _samples[:2]
+            )
+            _hasTarget = len(_bar) >= 2 or _one_hp
             _pixel = f"bar samples {_samples} ({len(_bar)}/5 bar-colored)"
+            if _one_hp and len(_bar) < 2:
+                _pixel += " (1-HP dark-red bar)"
             if _hasTarget:
                 _bar_length, _bar_rank = _bar_signature(frame, frame_origin)
         else:
