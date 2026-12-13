@@ -184,13 +184,25 @@ def _attacking_column_offset() -> int:
 
 def _is_attack_indicator(pixel) -> bool:
     # Pagodera marks the attacked row with a bright red frame (R>250).
-    # Tibia.com's frame is black: in a 2026-12-12 screenshot the whole
-    # battle window contains no R>250 pixel at all, and the targeted
-    # row's frame right edge is a near-black run in column +23
-    # (y=37..56 for the targeted row, gray ~70 everywhere else).
     if Config.getOTServer():
         return pixel[0] > 250
-    return max(pixel) < 30
+    return _attack_indicator_signal(pixel) is not None
+
+
+def _attack_indicator_signal(pixel) -> str | None:
+    # Tibia.com's target frame right edge (columns +23..+25) shows up
+    # in two forms in 2026-12-12 screenshots, so accept either:
+    # - near-black run in column +23 (y=37..56 for the targeted row,
+    #   gray ~70 everywhere else; no R>250 pixel in the whole window);
+    # - dark-red frame (R>=90 and R>2*G, max R=166) forming a solid
+    #   vertical run in column +23 (y=14..35), with no near-black run.
+    # The caller requires a >=10px consecutive run in one column, so
+    # scattered colored sprite pixels inside the icon cannot trigger it.
+    if max(pixel) < 30:
+        return "black"
+    if pixel[0] >= 90 and pixel[0] > 2 * pixel[1]:
+        return "dark-red"
+    return None
 
 
 def isAttacking(frame=None, frame_origin=(0, 0)):
@@ -226,30 +238,45 @@ def isAttacking(frame=None, frame_origin=(0, 0)):
                     )
                     return True
         else:
-            # Tibia.com: the targeted row's black frame edge is a ~20px
-            # near-black run in the indicator column. Scan every row of
-            # the strip (already in memory) and require a run, so a
-            # stray dark icon pixel cannot false-positive.
-            run = 0
-            run_start = None
-            for row_y in range(int(battle.top), int(battle.top + battle.height)):
-                _pixel = _frame_pixel(
-                    frame, frame_origin[0], frame_origin[1], column_x, row_y
-                )
-                if _pixel is not None and _is_attack_indicator(_pixel):
-                    if run == 0:
+            # Tibia.com: the targeted row's frame right edge is a ~20px
+            # run in columns +23..+25, either near-black or dark-red
+            # (both seen in screenshots). Scan every row of those
+            # columns (strip already in memory) and require a >=10px
+            # consecutive run of one signal in one column, so stray
+            # dark/red sprite pixels cannot false-positive. The scan
+            # stays on the frame edge, never the icon interior.
+            for scan_x in range(column_x, column_x + 3):
+                run = 0
+                run_start = None
+                run_signal = None
+                for row_y in range(
+                    int(battle.top), int(battle.top + battle.height)
+                ):
+                    _pixel = _frame_pixel(
+                        frame, frame_origin[0], frame_origin[1], scan_x, row_y
+                    )
+                    signal = (
+                        _attack_indicator_signal(_pixel)
+                        if _pixel is not None
+                        else None
+                    )
+                    if signal is not None and signal == run_signal:
+                        run += 1
+                    elif signal is not None:
+                        run = 1
                         run_start = row_y
-                    run += 1
+                        run_signal = signal
+                    else:
+                        run = 0
+                        run_start = None
+                        run_signal = None
                     if run >= 10:
                         _log_is_attacking(
                             True,
-                            f"column x={column_x} black frame run "
+                            f"column x={scan_x} {run_signal} frame run "
                             f"y={run_start}..{row_y}",
                         )
                         return True
-                else:
-                    run = 0
-                    run_start = None
         time.sleep(0.05)
     _log_is_attacking(False, "no attack indicator in column")
     return False
