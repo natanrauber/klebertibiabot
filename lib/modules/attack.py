@@ -3,7 +3,7 @@ from datetime import datetime
 
 from pyscreeze import Box
 
-from lib.config import ATTACK_KEY, STOP_ALL_ACTIONS_KEY
+from lib.config import ATTACK_KEY, STOP_ALL_ACTIONS_KEY, Config
 from lib.modules.loot import setHasLoot
 from lib.utils.console import Console
 from lib.utils.image_locator import ImageLocator
@@ -21,8 +21,9 @@ _target_pixel_y: int | None = None
 _attack_start_time = datetime.now()
 
 # Width of the battle strip captured per tick. hasTarget reads the pixel at
-# battle.left + 26 and isAttacking reads the column at battle.left + 22,
-# so a 40px-wide strip covers both with margin. A small region grab is far
+# battle.left + 26 and isAttacking reads the column at battle.left + 22
+# (+23 on Tibia.com, whose battle list sits 1px further right), so a
+# 40px-wide strip covers both with margin. A small region grab is far
 # cheaper than a full-screen screenshot, and it is taken fresh every tick.
 _BATTLE_STRIP_WIDTH = 40
 
@@ -139,6 +140,12 @@ def hasTarget(frame=None, frame_origin=(0, 0)):
     return True
 
 
+def _attacking_column_offset() -> int:
+    # Battle-list attack indicator column, relative to battle.left.
+    # Tibia.com's client renders it 1px further right than Pagodera's.
+    return 22 if Config.getOTServer() else 23
+
+
 def isAttacking(frame=None, frame_origin=(0, 0)):
     # Without a frame, capture a fresh battle strip (one small region grab)
     # instead of a full-screen screenshot per pixel. Both passes read from
@@ -161,7 +168,7 @@ def isAttacking(frame=None, frame_origin=(0, 0)):
                 frame,
                 frame_origin[0],
                 frame_origin[1],
-                int(battle.left + 22),
+                int(battle.left + _attacking_column_offset()),
                 int(battle.top + (i * 20)),
             )
             if _pixel is None:
