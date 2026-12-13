@@ -22,7 +22,7 @@ def setup() -> None:
     FolderManager.clear_folder(Dir.SESSION)
     FolderManager.open_folder(Dir.SESSION)
     WindowManager.activate("Tibia -")
-    if not Config.getOTServer():
+    if not Config.getOTServer() and Config.getCaptureSource() != "obs":
         WindowManager.activate("Projector")
     WindowManager.activate("session")
     WindowManager.activate(uid)

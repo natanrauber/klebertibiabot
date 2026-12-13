@@ -21,7 +21,13 @@ from lib.utils.window_manager import WindowManager
 def executeAction() -> None:
     if not WindowManager.isActive("Tibia"):
         WindowManager.activate("Tibia -")
-    if not Config.getOTServer() and not WindowManager.isActive("Projector"):
+    # Projector window only exists in the Tibia.com screen-capture
+    # workflow; OBS Virtual Camera mode has no projector to raise.
+    if (
+        not Config.getOTServer()
+        and Config.getCaptureSource() != "obs"
+        and not WindowManager.isActive("Projector")
+    ):
         WindowManager.activate("Projector")
 
     if Status.is_sleeping():

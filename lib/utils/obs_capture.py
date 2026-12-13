@@ -105,6 +105,7 @@ class ObsCapture:
         self.backend_name = None
         self.frame_size = None
         self.client_size = None
+        self.client_origin = None
         self.requested_size = None
         self.last_error = None
 
@@ -349,6 +350,7 @@ class ObsCapture:
             )
             return None
         self.client_size = (int(width), int(height))
+        self.client_origin = (int(origin_x), int(origin_y))
         return Box(int(origin_x), int(origin_y), int(width), int(height))
 
     def status_message(self) -> str:
@@ -365,6 +367,14 @@ class ObsCapture:
             if self.client_size
             else "unknown size"
         )
+        origin = ""
+        if self.client_origin:
+            # Paste offset of the frame on the monitor canvas; with
+            # the located map box + click log this pins any remaining
+            # coordinate shift to one link in the chain.
+            origin = (
+                f" at ({self.client_origin[0]},{self.client_origin[1]})"
+            )
         note = ""
         if self.frame_size and self.client_size:
             if self.frame_size == self.client_size:
@@ -377,7 +387,8 @@ class ObsCapture:
                 )
         return (
             f"OBS Virtual Camera active: index {self.camera_index}, "
-            f"{self.backend_name}, frame {frame}, client area {client}"
+            f"{self.backend_name}, frame {frame}, "
+            f"client area {client}{origin}"
             f"{note}"
         )
 

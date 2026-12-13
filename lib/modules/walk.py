@@ -242,7 +242,13 @@ def walk():
     _waypoint = _waypoints[0]
     _box = _locateOnMap(_waypoint)
     if isinstance(_box, Box):
-        Console.log(f"walking to waypoint {_getWaypointName(_waypoint)}")
+        _map = GameUI.getMap()
+        Console.log(
+            f"walking to waypoint {_getWaypointName(_waypoint)} "
+            f"(map box {_map.left},{_map.top} {_map.width}x{_map.height}, "
+            f"waypoint at {_box.left},{_box.top}, "
+            f"click {_box.left + 3},{_box.top + 3})"
+        )
         _walk(_box)
     _waypoints.remove(_waypoint)
     _waypoints.append(_waypoint)

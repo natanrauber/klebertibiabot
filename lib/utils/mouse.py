@@ -35,7 +35,19 @@ class Mouse:
         useOffSet: Optional[bool] = None,
     ) -> None:
         if useOffSet is None:
-            useOffSet = not Config.getOTServer()
+            # The +350/+397 Y offset belongs to the old Tibia.com
+            # screen-capture workflow: templates were located on the
+            # OBS *projector* window and clicks had to be shifted down
+            # onto the real client window. With the OBS Virtual Camera
+            # source the frame is composited at the real client-area
+            # position, so located coordinates are already absolute
+            # screen coordinates — applying the projector offset there
+            # shifts every click ~397px too low (2026-12-12 test: bot
+            # could see, clicked the wrong places).
+            useOffSet = (
+                not Config.getOTServer()
+                and Config.getCaptureSource() != "obs"
+            )
         if Config.getOTServer():
             win32api.SetCursorPos(end_pos)
         else:

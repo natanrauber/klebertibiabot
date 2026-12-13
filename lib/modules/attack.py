@@ -12,8 +12,12 @@ from lib.utils.keyboard import Keyboard
 from lib.utils.status import Status
 
 _enabled = True  # local controller, keep this on
-_target_pixel_x: int
-_target_pixel_y: int
+# Set by setupAttack()/_defTargetPixel() once the battle window is
+# located. None until then: hasTarget() is also called cross-module
+# (walk._unstuck) when Attack was never enabled, so it must treat
+# "not located yet" as "no target", never crash the main loop.
+_target_pixel_x: int | None = None
+_target_pixel_y: int | None = None
 _attack_start_time = datetime.now()
 
 # Width of the battle strip captured per tick. hasTarget reads the pixel at
@@ -49,12 +53,15 @@ def setupAttack() -> bool:
     return True
 
 
-def _defTargetPixel():
-    if type(GameUI.getBattleWindow()) == Box:
+def _defTargetPixel() -> bool:
+    battle = GameUI.getBattleWindow()
+    if type(battle) == Box and battle.width > 0 and battle.height > 0:
         global _target_pixel_x
         global _target_pixel_y
-        _target_pixel_x = int(GameUI.getBattleWindow().left + 26)
-        _target_pixel_y = int(GameUI.getBattleWindow().top + 32)
+        _target_pixel_x = int(battle.left + 26)
+        _target_pixel_y = int(battle.top + 32)
+        return True
+    return False
 
 
 def capture_battle_frame():
@@ -69,7 +76,7 @@ def capture_battle_frame():
     no check reads a frame from a previous tick.
     """
     battle = GameUI.getBattleWindow()
-    if battle is None:
+    if battle is None or battle.width <= 0 or battle.height <= 0:
         return None, 0, 0
     region = Box(
         int(battle.left),
@@ -99,8 +106,12 @@ def _frame_pixel(frame, origin_x, origin_y, x, y):
 
 
 def hasTarget(frame=None, frame_origin=(0, 0)):
-    global _target_pixel_x
-    global _target_pixel_y
+    if _target_pixel_x is None or _target_pixel_y is None:
+        # Attack setup never ran (e.g. Walk-only run calling in from
+        # walk._unstuck). Locate lazily if the battle window is known;
+        # otherwise there is no target pixel to read yet.
+        if not _defTargetPixel():
+            return False
     # frame is the current tick's battle strip (from capture_battle_frame).
     # Reading from it costs a memory lookup instead of a full-screen
     # screenshot per call. Without a frame, fall back to a direct read
@@ -143,6 +154,8 @@ def isAttacking(frame=None, frame_origin=(0, 0)):
             Keyboard.press(STOP_ALL_ACTIONS_KEY)
             return False
         battle = GameUI.getBattleWindow()
+        if battle is None or battle.width <= 0 or battle.height <= 0:
+            return False
         for i in range(int(battle.height / 20)):
             _pixel = _frame_pixel(
                 frame,
