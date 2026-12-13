@@ -20,10 +20,11 @@ _target_pixel_x: int | None = None
 _target_pixel_y: int | None = None
 _attack_start_time = datetime.now()
 
-# Width of the battle strip captured per tick. hasTarget reads the pixel at
-# battle.left + 26 (+28 on Tibia.com) and isAttacking reads the column at
-# battle.left + 22 (+23 on Tibia.com, whose battle list sits further
-# right), so a 40px-wide strip covers both with margin. A small region
+# Width of the battle strip captured per tick. hasTarget samples the HP
+# bar at battle.left + 26 (Pagodera) / +28..+32 (Tibia.com) and
+# isAttacking reads the outline column at battle.left + 22 (+23 on
+# Tibia.com, whose battle list sits further right), so a 40px-wide strip
+# covers both with margin. A small region
 # grab is far cheaper than a full-screen screenshot, and it is taken fresh
 # every tick.
 _BATTLE_STRIP_WIDTH = 40
@@ -69,11 +70,10 @@ def setupAttack() -> bool:
 
 
 def _target_pixel_offset() -> int:
-    # First-row HP bar pixel, relative to battle.left. On Tibia.com the
-    # bar's bright part starts at +28; +26 there is the bar's dark edge
-    # (0,22,0 in a 2026-12-12 screenshot), which never passes the
-    # R>90/G>90 check, so hasTarget was always False and attack() was
-    # never reached. Pagodera's bar starts at +26.
+    # First-row HP bar start, relative to battle.left. On Tibia.com the
+    # bar's filled part starts at +28; +26 there is the bar's dark edge
+    # (0,22,0 in a 2026-12-12 screenshot). hasTarget samples +28..+32
+    # there. Pagodera's bar starts at +26 (single-pixel check).
     return 26 if Config.getOTServer() else 28
 
 
@@ -129,6 +129,15 @@ def _frame_pixel(frame, origin_x, origin_y, x, y):
     return (int(px[0]), int(px[1]), int(px[2]))
 
 
+def _is_bar_color(pixel) -> bool:
+    # HP bar colors (green/yellow/orange/red/dark red, by HP%) are all
+    # saturated: a large spread between the strongest and weakest
+    # channel. The battle window background and empty bar track are
+    # achromatic gray (spread ~0), and the bar's dark edge (0,22,0,
+    # spread 22) stays below the threshold too.
+    return max(pixel) - min(pixel) >= 40 and max(pixel) >= 50
+
+
 def hasTarget(frame=None, frame_origin=(0, 0)):
     if _target_pixel_x is None or _target_pixel_y is None:
         # Attack setup never ran (e.g. Walk-only run calling in from
@@ -141,18 +150,56 @@ def hasTarget(frame=None, frame_origin=(0, 0)):
     # screenshot per call. Without a frame, fall back to a direct read
     # through ImageLocator.read_pixel so the OBS capture source is
     # honoured (pyautogui.pixel would read the real, black, screen).
-    if frame is not None:
-        _pixel = _frame_pixel(
-            frame, frame_origin[0], frame_origin[1],
-            _target_pixel_x, _target_pixel_y,
-        )
-        if _pixel is None:
+    if Config.getOTServer():
+        # Pagodera: original single-pixel check, unchanged.
+        if frame is not None:
+            _pixel = _frame_pixel(
+                frame, frame_origin[0], frame_origin[1],
+                _target_pixel_x, _target_pixel_y,
+            )
+            if _pixel is None:
+                _pixel = ImageLocator.read_pixel(
+                    _target_pixel_x, _target_pixel_y
+                )
+        else:
             _pixel = ImageLocator.read_pixel(_target_pixel_x, _target_pixel_y)
+        if _pixel is None:
+            return False
+        _hasTarget = _pixel[0] > 90 or _pixel[1] > 90
     else:
-        _pixel = ImageLocator.read_pixel(_target_pixel_x, _target_pixel_y)
-    if _pixel is None:
-        return False
-    _hasTarget = _pixel[0] > 90 or _pixel[1] > 90
+        # Tibia.com: hasTarget means a creature is present, i.e. its HP
+        # bar is drawn. The bar color varies with HP% (green, yellow,
+        # orange, red, dark red), so test for "bar color", not green:
+        # every bar color is saturated, while the window background and
+        # the empty bar track are achromatic gray (~70,70,70). Sample
+        # the bar's left end (+28..+32, filled even at low HP since the
+        # bar depletes right-to-left) and require at least 2 of the 5
+        # pixels to be bar-colored.
+        if frame is None:
+            frame, ox, oy = capture_battle_frame()
+            frame_origin = (ox, oy)
+        if frame is not None:
+            _samples = [
+                _frame_pixel(
+                    frame, frame_origin[0], frame_origin[1],
+                    _target_pixel_x + _dx, _target_pixel_y,
+                )
+                for _dx in range(5)
+            ]
+            _bar = [
+                sp for sp in _samples
+                if sp is not None and _is_bar_color(sp)
+            ]
+            _hasTarget = len(_bar) >= 2
+            _pixel = f"bar samples {_samples} ({len(_bar)}/5 bar-colored)"
+        else:
+            # Capture failed: single direct read at the bar start,
+            # same bar-color test (no 5x screenshot fallback).
+            _pixel = ImageLocator.read_pixel(_target_pixel_x, _target_pixel_y)
+            if _pixel is None:
+                return False
+            _hasTarget = _is_bar_color(_pixel)
+            _pixel = f"bar pixel {_pixel}"
     if not _hasTarget:
         global _attack_start_time
         _attack_start_time = datetime(1, 1, 1)
@@ -184,25 +231,18 @@ def _attacking_column_offset() -> int:
 
 def _is_attack_indicator(pixel) -> bool:
     # Pagodera marks the attacked row with a bright red frame (R>250).
-    if Config.getOTServer():
-        return pixel[0] > 250
-    return _attack_indicator_signal(pixel) is not None
+    return pixel[0] > 250
 
 
-def _attack_indicator_signal(pixel) -> str | None:
-    # Tibia.com's target frame right edge (columns +23..+25) shows up
-    # in two forms in 2026-12-12 screenshots, so accept either:
-    # - near-black run in column +23 (y=37..56 for the targeted row,
-    #   gray ~70 everywhere else; no R>250 pixel in the whole window);
-    # - dark-red frame (R>=90 and R>2*G, max R=166) forming a solid
-    #   vertical run in column +23 (y=14..35), with no near-black run.
-    # The caller requires a >=10px consecutive run in one column, so
-    # scattered colored sprite pixels inside the icon cannot trigger it.
-    if max(pixel) < 30:
-        return "black"
-    if pixel[0] >= 90 and pixel[0] > 2 * pixel[1]:
-        return "dark-red"
-    return None
+def _is_red_outline(pixel) -> bool:
+    # Tibia.com marks the creature being attacked with a dark-red
+    # outline around its battle-list icon (R up to 166 in a 2026-12-12
+    # screenshot; R>=90 and R>2*G). ONLY that red outline counts: a
+    # black frame means the creature is merely selected, not being
+    # attacked, and must not trigger isAttacking. The caller requires
+    # a >=10px consecutive run in one frame-edge column, so scattered
+    # red sprite pixels inside the icon cannot trigger it.
+    return pixel[0] >= 90 and pixel[0] > 2 * pixel[1]
 
 
 def isAttacking(frame=None, frame_origin=(0, 0)):
@@ -238,47 +278,39 @@ def isAttacking(frame=None, frame_origin=(0, 0)):
                     )
                     return True
         else:
-            # Tibia.com: the targeted row's frame right edge is a ~20px
-            # run in columns +23..+25, either near-black or dark-red
-            # (both seen in screenshots). Scan every row of those
-            # columns (strip already in memory) and require a >=10px
-            # consecutive run of one signal in one column, so stray
-            # dark/red sprite pixels cannot false-positive. The scan
-            # stays on the frame edge, never the icon interior.
+            # Tibia.com: being attacked shows as a dark-red outline
+            # around the creature icon; its right edge is a ~20px
+            # vertical run in columns +23..+25. Scan every row of
+            # those columns (strip already in memory) and require a
+            # >=10px consecutive red run in one column, so stray red
+            # sprite pixels cannot false-positive. The scan stays on
+            # the frame edge, never the icon interior. A black frame
+            # (selected, not attacked) never counts.
             for scan_x in range(column_x, column_x + 3):
                 run = 0
                 run_start = None
-                run_signal = None
                 for row_y in range(
                     int(battle.top), int(battle.top + battle.height)
                 ):
                     _pixel = _frame_pixel(
                         frame, frame_origin[0], frame_origin[1], scan_x, row_y
                     )
-                    signal = (
-                        _attack_indicator_signal(_pixel)
-                        if _pixel is not None
-                        else None
-                    )
-                    if signal is not None and signal == run_signal:
+                    if _pixel is not None and _is_red_outline(_pixel):
+                        if run == 0:
+                            run_start = row_y
                         run += 1
-                    elif signal is not None:
-                        run = 1
-                        run_start = row_y
-                        run_signal = signal
                     else:
                         run = 0
                         run_start = None
-                        run_signal = None
                     if run >= 10:
                         _log_is_attacking(
                             True,
-                            f"column x={scan_x} {run_signal} frame run "
+                            f"column x={scan_x} red outline run "
                             f"y={run_start}..{row_y}",
                         )
                         return True
         time.sleep(0.05)
-    _log_is_attacking(False, "no attack indicator in column")
+    _log_is_attacking(False, "no red outline in column")
     return False
 
 
