@@ -25,6 +25,19 @@ OBS's virtual camera, so it is tried first. The frame size must also
 be requested explicitly: without CAP_PROP_FRAME_WIDTH/HEIGHT the
 device can negotiate a small default (e.g. 640x480), and upscaling
 that to the client area blurs everything past template matching.
+
+Frame-size notes (2026-12-12 test): requesting a fixed 1920x1080 was
+also wrong. With a 1020x736 client area OBS upscaled the source
+anisotropically (x1.88 vs y1.47) to 1920x1080, and resizing that back
+down with bilinear interpolation blurred the pixel-art UI past what
+template matching tolerates — the map was found, components were not.
+So the requested size is the Tibia client-area size itself (native
+resolution, no scaling anywhere), falling back to the device-native
+size, and any remaining mismatch is resized back with nearest
+neighbor, which preserves exact pixel values. If OBS still delivers
+a different size than requested, setting OBS Settings > Video >
+Base/Output resolution to the client-area size also helps, since the
+virtual camera's formats follow the OBS output size.
 """
 
 import time
@@ -41,11 +54,10 @@ _BACKENDS = (
     ("Media Foundation", getattr(cv2, "CAP_MSMF", 1400)),
 )
 
-# Requested frame size. OBS scales its output to what the consumer
-# asks for; 1920x1080 downscales cleanly to any smaller client area
-# in composite(), instead of a 640x480 default being upscaled.
-_REQUEST_WIDTH = 1920
-_REQUEST_HEIGHT = 1080
+# Requested frame rate. The requested frame SIZE is the Tibia
+# client-area size (see module docstring): native resolution means
+# OBS does no scaling and composite() needs no resize, so templates
+# match pixel-for-pixel like a real screenshot.
 _REQUEST_FPS = 30
 
 # Consecutive failed reads before the device is closed and reopened
@@ -93,6 +105,7 @@ class ObsCapture:
         self.backend_name = None
         self.frame_size = None
         self.client_size = None
+        self.requested_size = None
         self.last_error = None
 
     def close(self):
@@ -107,10 +120,26 @@ class ObsCapture:
         self._pending_frame = None
         self._read_failures = 0
         self.backend_name = None
+        self.requested_size = None
 
-    def _try_open(self, backend_name, backend):
-        """Open the device on one backend and prove it delivers a
-        frame. Returns the VideoCapture or None (reason recorded)."""
+    def _client_size_quiet(self):
+        """Client-area size for sizing the device request, or None
+        when the client is not found. Does not clobber `last_error`:
+        a missing client must not mask a camera failure (probe()
+        reports the client separately)."""
+        saved_error = self.last_error
+        rect = self.client_rect()
+        self.last_error = saved_error
+        if rect is None:
+            return None
+        return (int(rect.width), int(rect.height))
+
+    def _try_open(self, backend_name, backend, request_size):
+        """Open the device on one backend, request `request_size`
+        (None = device-native size), and prove it delivers a frame.
+        Returns the VideoCapture or None (reason recorded). On
+        success `frame_size` holds the size actually delivered,
+        which may differ from the request if OBS refuses it."""
         try:
             cap = cv2.VideoCapture(self.camera_index, backend)
         except Exception as e:  # noqa: BLE001 - device unavailable
@@ -133,13 +162,17 @@ class ObsCapture:
                 f"via {backend_name}"
             )
             return None
-        # Ask for a full-size frame before the first read; without
-        # this the device may negotiate a small default resolution.
-        for prop, value in (
-            (getattr(cv2, "CAP_PROP_FRAME_WIDTH", 3), _REQUEST_WIDTH),
-            (getattr(cv2, "CAP_PROP_FRAME_HEIGHT", 4), _REQUEST_HEIGHT),
-            (getattr(cv2, "CAP_PROP_FPS", 5), _REQUEST_FPS),
-        ):
+        # Ask for the client-area size before the first read;
+        # without an explicit size the device may negotiate a small
+        # default resolution, and a fixed large size makes OBS
+        # upscale the source anisotropically (see module docstring).
+        props = [(getattr(cv2, "CAP_PROP_FPS", 5), _REQUEST_FPS)]
+        if request_size is not None:
+            props = [
+                (getattr(cv2, "CAP_PROP_FRAME_WIDTH", 3), request_size[0]),
+                (getattr(cv2, "CAP_PROP_FRAME_HEIGHT", 4), request_size[1]),
+            ] + props
+        for prop, value in props:
             try:
                 cap.set(prop, value)
             except Exception:  # noqa: BLE001 - best effort only
@@ -154,6 +187,14 @@ class ObsCapture:
             if ok and frame is not None:
                 self._pending_frame = frame
                 self.backend_name = backend_name
+                self.requested_size = request_size
+                try:
+                    self.frame_size = (
+                        int(frame.shape[1]),
+                        int(frame.shape[0]),
+                    )
+                except Exception:  # noqa: BLE001 - diagnostics only
+                    self.frame_size = None
                 return cap
             time.sleep(0.05)
         try:
@@ -169,12 +210,51 @@ class ObsCapture:
     def _open(self) -> bool:
         if self._cap is not None:
             return True
+        desired = self._client_size_quiet()
+        # Candidate requested sizes, best first: the client-area
+        # size (native, no scaling), then device-native. A delivered
+        # size that differs from the client area is only accepted
+        # after the other candidates had their chance; the closest
+        # mismatch is remembered and reopened as the fallback.
+        candidates = [desired, None] if desired else [None]
         reasons = []
+        fallback = None  # (score, backend_name, backend, request_size)
         for backend_name, backend in _BACKENDS:
-            cap = self._try_open(backend_name, backend)
+            for request_size in candidates:
+                cap = self._try_open(backend_name, backend, request_size)
+                if cap is None:
+                    reasons.append(self.last_error)
+                    continue
+                if desired is None or self.frame_size == desired:
+                    self._cap = cap
+                    self._read_failures = 0
+                    self.last_error = None
+                    return True
+                score = (
+                    abs(self.frame_size[0] - desired[0]) / desired[0]
+                    + abs(self.frame_size[1] - desired[1]) / desired[1]
+                ) if self.frame_size else float("inf")
+                if fallback is None or score < fallback[0]:
+                    fallback = (score, backend_name, backend, request_size)
+                try:
+                    cap.release()
+                except Exception:  # noqa: BLE001 - best effort only
+                    pass
+                self._pending_frame = None
+            if fallback is not None:
+                # This backend delivers frames, just not at the
+                # client size. Do not hunt for an exact size on the
+                # next backend: Media Foundation frames can be black
+                # (rejected later, blinding the bot), which is worse
+                # than a nearest-neighbor resize of good frames.
+                break
+        if fallback is not None:
+            _score, backend_name, backend, request_size = fallback
+            cap = self._try_open(backend_name, backend, request_size)
             if cap is not None:
                 self._cap = cap
                 self._read_failures = 0
+                self.last_error = None
                 return True
             reasons.append(self.last_error)
         self.last_error = (
@@ -285,9 +365,20 @@ class ObsCapture:
             if self.client_size
             else "unknown size"
         )
+        note = ""
+        if self.frame_size and self.client_size:
+            if self.frame_size == self.client_size:
+                note = ", native resolution"
+            else:
+                note = (
+                    f", resized {frame} -> {client} (nearest) — "
+                    "templates may not match; set OBS output "
+                    "resolution to the client-area size"
+                )
         return (
             f"OBS Virtual Camera active: index {self.camera_index}, "
             f"{self.backend_name}, frame {frame}, client area {client}"
+            f"{note}"
         )
 
     def probe(self):
@@ -295,6 +386,15 @@ class ObsCapture:
         so the GUI can give immediate feedback when the user selects
         the OBS source or changes the camera index, instead of the
         failure only surfacing (silently) during a run."""
+        desired = self._client_size_quiet()
+        if (
+            self._cap is not None
+            and desired is not None
+            and self.requested_size != desired
+        ):
+            # Client was resized since the device was opened;
+            # renegotiate so the frame is native size again.
+            self.close()
         frame = self.read_frame()
         if frame is None:
             return False, self.status_message()
@@ -325,8 +425,11 @@ class ObsCapture:
         )
         img = Image.fromarray(frame)
         if img.size != (int(client.width), int(client.height)):
+            # Nearest neighbor preserves exact pixel values, which
+            # template matching prefers over bilinear/area blur.
+            # status_message() reports this resize in the log line.
             img = img.resize(
-                (int(client.width), int(client.height)), Image.BILINEAR
+                (int(client.width), int(client.height)), Image.NEAREST
             )
         # Paste only the part of the client area that is on this
         # monitor (the client may straddle monitors).
