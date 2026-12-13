@@ -7,6 +7,7 @@ import win32api
 import win32con
 
 from lib.config import Config
+from lib.utils.console import Console
 from lib.utils.math import Math
 from lib.utils.window_manager import WindowManager
 
@@ -15,6 +16,23 @@ class Mouse:
 
     _lock: bool = False
 
+    # Operations that already logged a win32 failure, so a persistent
+    # failure (e.g. GetCursorPos access denied, error 5, from UIPI /
+    # integrity-level mismatch with the Tibia client) logs once instead
+    # of spamming every tick. 2026-12-12 OBS test: that error escaped
+    # set_pos -> click_left -> destroy_items and killed the main loop
+    # thread. No win32 call in here may raise into callers.
+    _errors_logged: set[str] = set()
+
+    @staticmethod
+    def _log_error_once(operation: str, error: Exception) -> None:
+        if operation not in Mouse._errors_logged:
+            Mouse._errors_logged.add(operation)
+            Console.log(
+                f"Mouse: {operation} failed ({error}); "
+                "continuing without it"
+            )
+
     @staticmethod
     def is_locked() -> bool:
         return Mouse._lock
@@ -22,18 +40,47 @@ class Mouse:
     @staticmethod
     def lock(value: bool) -> None:
         Mouse._lock = value
-        windll.user32.BlockInput(value)
+        try:
+            windll.user32.BlockInput(value)
+        except Exception as error:  # noqa: BLE001 - never kill the loop
+            Mouse._log_error_once("BlockInput", error)
 
     @staticmethod
-    def get_pos() -> tuple[Any, Any]:
-        return win32api.GetCursorPos()
+    def get_pos() -> Optional[tuple[Any, Any]]:
+        try:
+            return win32api.GetCursorPos()
+        except Exception as error:  # noqa: BLE001 - pywintypes.error etc.
+            Mouse._log_error_once("GetCursorPos", error)
+            return None
+
+    @staticmethod
+    def _set_cursor_pos(pos: tuple[Any, Any]) -> bool:
+        try:
+            win32api.SetCursorPos(pos)
+            return True
+        except Exception as error:  # noqa: BLE001 - never kill the loop
+            Mouse._log_error_once("SetCursorPos", error)
+            return False
+
+    @staticmethod
+    def _mouse_event(event: int) -> bool:
+        try:
+            win32api.mouse_event(event, 0, 0)  # type: ignore
+            return True
+        except Exception as error:  # noqa: BLE001 - never kill the loop
+            Mouse._log_error_once("mouse_event", error)
+            return False
 
     @staticmethod
     def set_pos(
-        end_pos: tuple[Any, Any],
+        end_pos: Optional[tuple[Any, Any]],
         duration: float = 0.1,
         useOffSet: Optional[bool] = None,
     ) -> None:
+        if end_pos is None:
+            # Caller is restoring a position get_pos() could not read;
+            # there is nowhere to restore to.
+            return
         if useOffSet is None:
             # The +350/+397 Y offset belongs to the old Tibia.com
             # screen-capture workflow: templates were located on the
@@ -49,7 +96,7 @@ class Mouse:
                 and Config.getCaptureSource() != "obs"
             )
         if Config.getOTServer():
-            win32api.SetCursorPos(end_pos)
+            Mouse._set_cursor_pos(end_pos)
         else:
             if useOffSet:
                 offSet: int = 350
@@ -57,6 +104,12 @@ class Mouse:
                     offSet += 47
                 end_pos = (end_pos[0], end_pos[1] + offSet)
             start_pos = Mouse.get_pos()
+            if start_pos is None:
+                # Cannot read the current position (e.g. GetCursorPos
+                # access denied): skip the bezier interpolation and
+                # move straight to the target.
+                Mouse._set_cursor_pos(end_pos)
+                return
             start_time = time.time()
             while time.time() - start_time < duration:
                 elapsed_time = time.time() - start_time
@@ -68,43 +121,28 @@ class Mouse:
                 noise_y = random.randint(-10, 10)
                 new_x += noise_x
                 new_y += noise_y
-                win32api.SetCursorPos((new_x, new_y))
-            win32api.SetCursorPos(end_pos)
+                if not Mouse._set_cursor_pos((new_x, new_y)):
+                    return
+            Mouse._set_cursor_pos(end_pos)
 
     @staticmethod
     def click_left(pos: tuple[Any, Any], duration: float = 0.1) -> None:
         WindowManager.activate("Tibia -")
         Mouse.set_pos(pos, duration=duration)
-        win32api.mouse_event(  # type: ignore
-            win32con.MOUSEEVENTF_LEFTDOWN,
-            0,
-            0,
-        )
-        win32api.mouse_event(  # type: ignore
-            win32con.MOUSEEVENTF_LEFTUP,
-            0,
-            0,
-        )
+        Mouse._mouse_event(win32con.MOUSEEVENTF_LEFTDOWN)
+        Mouse._mouse_event(win32con.MOUSEEVENTF_LEFTUP)
 
     @staticmethod
     def press_left(pos: tuple[Any, Any]) -> None:
         WindowManager.activate("Tibia -")
         Mouse.set_pos(pos)
-        win32api.mouse_event(  # type: ignore
-            win32con.MOUSEEVENTF_LEFTDOWN,
-            0,
-            0,
-        )
+        Mouse._mouse_event(win32con.MOUSEEVENTF_LEFTDOWN)
 
     @staticmethod
     def release_left(pos: tuple[Any, Any]) -> None:
         WindowManager.activate("Tibia -")
         Mouse.set_pos(pos)
-        win32api.mouse_event(  # type: ignore
-            win32con.MOUSEEVENTF_LEFTUP,
-            0,
-            0,
-        )
+        Mouse._mouse_event(win32con.MOUSEEVENTF_LEFTUP)
 
     @staticmethod
     def drag_left(start: tuple[Any, Any], end: tuple[Any, Any]) -> None:

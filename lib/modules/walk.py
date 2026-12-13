@@ -19,6 +19,24 @@ _walk_cooldown = 1
 
 _try = 0
 
+# Unstuck behavior disabled for now (Natan, 2026-12-12 OBS test): Walk
+# was tracking waypoints correctly, then the unstuck path kicked in
+# (destroy_items from _reachedLastWaypoint at _try == 10) and the bot
+# "freaked out" and crashed. Keep every unstuck entry point gated off
+# until it is revisited; flip this back to True to re-enable.
+UNSTUCK_ENABLED = False
+
+_unstuck_disabled_logged = False
+
+
+def _log_unstuck_disabled(action: str) -> None:
+    global _unstuck_disabled_logged
+    if not _unstuck_disabled_logged:
+        _unstuck_disabled_logged = True
+        Console.log(
+            f"Unstuck disabled (UNSTUCK_ENABLED=False), skipping {action}"
+        )
+
 
 def getHuntList() -> list[str]:
     hunt_list = Dir.getFolders(Dir.WAYPOINTS, fullPath=False)
@@ -113,15 +131,20 @@ def _reachedLastWaypoint():
     _box = None
 
     if _try == 10:
-        for _ in range(5):
-            stack_items()
-            time.sleep(0.5)
-        for _ in range(3):
-            destroy_items()
-        for _ in range(5):
-            stack_items()
-            time.sleep(0.5)
-        return True
+        if not UNSTUCK_ENABLED:
+            _log_unstuck_disabled("stack/destroy items")
+            # Fall through to the normal reached check below so
+            # waypoint progression continues without unstuck.
+        else:
+            for _ in range(5):
+                stack_items()
+                time.sleep(0.5)
+            for _ in range(3):
+                destroy_items()
+            for _ in range(5):
+                stack_items()
+                time.sleep(0.5)
+            return True
 
     if "stairs" in _name or "hole" in _name:
         return not _isLastWaypointVisible()
@@ -167,6 +190,9 @@ def _isStuck():
 def _unstuck():
     global _maybe_stuck
     _maybe_stuck = False
+    if not UNSTUCK_ENABLED:
+        _log_unstuck_disabled("unstuck attack")
+        return
     if hasTarget():
         attack()
 
@@ -208,8 +234,10 @@ def _useRope() -> None:
     if Mouse.is_locked():
         time.sleep(0.1)
         return _useRope()
-    if _try == 10:
+    if _try == 10 and UNSTUCK_ENABLED:
         return rope_all()
+    if _try == 10:
+        _log_unstuck_disabled("rope_all")
     Keyboard.press(STOP_ALL_ACTIONS_KEY)
     time.sleep(0.5)
     Mouse.lock(True)
@@ -237,8 +265,16 @@ def walk():
         else:
             if _isLastWaypointVisible():
                 if _isStuck():
-                    return _unstuck()
-                _repeatLastWaypoint()
+                    if UNSTUCK_ENABLED:
+                        return _unstuck()
+                    # Unstuck disabled: clear the stuck flag and keep
+                    # walking to the next waypoint normally instead of
+                    # returning early or re-arming the stuck check.
+                    global _maybe_stuck
+                    _maybe_stuck = False
+                    _log_unstuck_disabled("unstuck")
+                else:
+                    _repeatLastWaypoint()
     _waypoint = _waypoints[0]
     _box = _locateOnMap(_waypoint)
     if isinstance(_box, Box):
