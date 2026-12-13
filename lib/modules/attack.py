@@ -21,11 +21,17 @@ _target_pixel_y: int | None = None
 _attack_start_time = datetime.now()
 
 # Width of the battle strip captured per tick. hasTarget reads the pixel at
-# battle.left + 26 and isAttacking reads the column at battle.left + 22
-# (+23 on Tibia.com, whose battle list sits 1px further right), so a
-# 40px-wide strip covers both with margin. A small region grab is far
-# cheaper than a full-screen screenshot, and it is taken fresh every tick.
+# battle.left + 26 (+28 on Tibia.com) and isAttacking reads the column at
+# battle.left + 22 (+23 on Tibia.com, whose battle list sits further
+# right), so a 40px-wide strip covers both with margin. A small region
+# grab is far cheaper than a full-screen screenshot, and it is taken fresh
+# every tick.
 _BATTLE_STRIP_WIDTH = 40
+
+# Last logged results, so diagnostics print on state change only instead
+# of every tick.
+_last_has_target: bool | None = None
+_last_is_attacking: bool | None = None
 
 
 def isAttackEnabled():
@@ -51,7 +57,24 @@ def setupAttack() -> bool:
     if not GameUI.locateBattleWindow():
         return False
     _defTargetPixel()
+    battle = GameUI.getBattleWindow()
+    Console.log(
+        f"Attack setup: battle box {int(battle.left)},{int(battle.top)} "
+        f"{int(battle.width)}x{int(battle.height)}, target pixel "
+        f"({_target_pixel_x},{_target_pixel_y}), attacking column "
+        f"x={int(battle.left + _attacking_column_offset())} "
+        f"({'Pagodera' if Config.getOTServer() else 'Tibia.com'})"
+    )
     return True
+
+
+def _target_pixel_offset() -> int:
+    # First-row HP bar pixel, relative to battle.left. On Tibia.com the
+    # bar's bright part starts at +28; +26 there is the bar's dark edge
+    # (0,22,0 in a 2026-12-12 screenshot), which never passes the
+    # R>90/G>90 check, so hasTarget was always False and attack() was
+    # never reached. Pagodera's bar starts at +26.
+    return 26 if Config.getOTServer() else 28
 
 
 def _defTargetPixel() -> bool:
@@ -59,7 +82,7 @@ def _defTargetPixel() -> bool:
     if type(battle) == Box and battle.width > 0 and battle.height > 0:
         global _target_pixel_x
         global _target_pixel_y
-        _target_pixel_x = int(battle.left + 26)
+        _target_pixel_x = int(battle.left + _target_pixel_offset())
         _target_pixel_y = int(battle.top + 32)
         return True
     return False
@@ -133,17 +156,41 @@ def hasTarget(frame=None, frame_origin=(0, 0)):
     if not _hasTarget:
         global _attack_start_time
         _attack_start_time = datetime(1, 1, 1)
+        _log_has_target(False, _pixel)
         return False
     time = datetime.now() - _attack_start_time
     if time.seconds > 20 and time.seconds < 40:
+        _log_has_target(False, _pixel)
         return False
+    _log_has_target(True, _pixel)
     return True
+
+
+def _log_has_target(result: bool, pixel) -> None:
+    global _last_has_target
+    if result != _last_has_target:
+        _last_has_target = result
+        Console.log(
+            f"hasTarget: {result} (pixel {_target_pixel_x},"
+            f"{_target_pixel_y} = {pixel})"
+        )
 
 
 def _attacking_column_offset() -> int:
     # Battle-list attack indicator column, relative to battle.left.
     # Tibia.com's client renders it 1px further right than Pagodera's.
     return 22 if Config.getOTServer() else 23
+
+
+def _is_attack_indicator(pixel) -> bool:
+    # Pagodera marks the attacked row with a bright red frame (R>250).
+    # Tibia.com's frame is black: in a 2026-12-12 screenshot the whole
+    # battle window contains no R>250 pixel at all, and the targeted
+    # row's frame right edge is a near-black run in column +23
+    # (y=37..56 for the targeted row, gray ~70 everywhere else).
+    if Config.getOTServer():
+        return pixel[0] > 250
+    return max(pixel) < 30
 
 
 def isAttacking(frame=None, frame_origin=(0, 0)):
@@ -159,24 +206,60 @@ def isAttacking(frame=None, frame_origin=(0, 0)):
     for _ in range(2):
         if (datetime.now() - _attack_start_time).seconds > 20:
             Keyboard.press(STOP_ALL_ACTIONS_KEY)
+            _log_is_attacking(False, "attack timeout")
             return False
         battle = GameUI.getBattleWindow()
         if battle is None or battle.width <= 0 or battle.height <= 0:
             return False
-        for i in range(int(battle.height / 20)):
-            _pixel = _frame_pixel(
-                frame,
-                frame_origin[0],
-                frame_origin[1],
-                int(battle.left + _attacking_column_offset()),
-                int(battle.top + (i * 20)),
-            )
-            if _pixel is None:
-                continue
-            if _pixel[0] > 250:
-                return True
+        column_x = int(battle.left + _attacking_column_offset())
+        if Config.getOTServer():
+            rows = [int(battle.top + (i * 20)) for i in range(int(battle.height / 20))]
+            for row_y in rows:
+                _pixel = _frame_pixel(
+                    frame, frame_origin[0], frame_origin[1], column_x, row_y
+                )
+                if _pixel is None:
+                    continue
+                if _is_attack_indicator(_pixel):
+                    _log_is_attacking(
+                        True, f"column x={column_x} pixel at y={row_y} = {_pixel}"
+                    )
+                    return True
+        else:
+            # Tibia.com: the targeted row's black frame edge is a ~20px
+            # near-black run in the indicator column. Scan every row of
+            # the strip (already in memory) and require a run, so a
+            # stray dark icon pixel cannot false-positive.
+            run = 0
+            run_start = None
+            for row_y in range(int(battle.top), int(battle.top + battle.height)):
+                _pixel = _frame_pixel(
+                    frame, frame_origin[0], frame_origin[1], column_x, row_y
+                )
+                if _pixel is not None and _is_attack_indicator(_pixel):
+                    if run == 0:
+                        run_start = row_y
+                    run += 1
+                    if run >= 10:
+                        _log_is_attacking(
+                            True,
+                            f"column x={column_x} black frame run "
+                            f"y={run_start}..{row_y}",
+                        )
+                        return True
+                else:
+                    run = 0
+                    run_start = None
         time.sleep(0.05)
+    _log_is_attacking(False, "no attack indicator in column")
     return False
+
+
+def _log_is_attacking(result: bool, detail: str) -> None:
+    global _last_is_attacking
+    if result != _last_is_attacking:
+        _last_is_attacking = result
+        Console.log(f"isAttacking: {result} ({detail})")
 
 
 def attack():
