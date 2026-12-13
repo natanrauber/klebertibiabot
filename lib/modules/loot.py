@@ -10,34 +10,67 @@ from lib.utils.mouse import Mouse
 _hasLoot: bool = False
 
 # Per-kill loot (2026-12-13): loot was only happening after every
-# creature on screen was dead, instead of after each kill. The kill
-# signal is the transition was-attacking -> no-longer-attacking: the
-# red outline was seen (or grace/memory held isAttacking True) and
-# now it is gone, so that creature died -- even if other creatures
-# are still in the battle list. note_attack_state() is fed the
-# isAttacking() result every tick from lib/action.py; a True->False
-# transition arms exactly one kill loot, which the action loop runs
-# before attacking the next creature. One kill = one loot: the
-# pending flag is consumed by loot(), and a minimum interval keeps
-# back-to-back kills from spamming Alt+Q. Attack timeout on a
-# still-alive creature also transitions; looting then is a harmless
-# no-op (Alt+Q with no corpse nearby does nothing).
+# creature on screen was dead, instead of after each kill.
+#
+# First attempt used the was-attacking -> no-longer-attacking
+# transition, and it did NOT work on Windows: the Tibia client
+# auto-attacks the next creature when the current one dies (the red
+# outline jumps straight to the next battle row), so isAttacking
+# never reports False between kills and a loot gate on
+# "not attacking" only opens once everything is dead. Kill
+# detection therefore must not depend on observing
+# isAttacking=False. lib/modules/attack.py now reports kills
+# directly via note_kill() from signals that fire even under
+# instant auto-retarget: HP-bar signature jump (dead creature
+# replaced in the first row), first-row bar disappearance, battle
+# row count decrease, and the red outline moving to another row.
+# The was-attacking transition remains as a fallback signal for
+# when the client does not auto-retarget. A pending kill loot has
+# top priority in lib/action.py and runs even while isAttacking
+# (Alt+Q while attacking the next creature is fine), always before
+# the bot issues its next attack. One kill = one loot: the pending
+# flag is consumed by loot(), and a minimum interval keeps
+# back-to-back kills from spamming Alt+Q (one Alt+Q loots every
+# corpse around, so a kill during the cooldown is still covered).
+# False positives (creature left the battle list, attack timeout)
+# loot harmlessly: Alt+Q with no corpse nearby does nothing.
 LOOT_MIN_INTERVAL_SECONDS = 0.8
 _was_attacking: bool = False
 _kill_loot_pending: bool = False
 _last_loot_at: float | None = None
 
 
+def note_kill(reason: str, was_attacking_hint: bool = False) -> bool:
+    """Arm one kill loot from a death signal in attack.py (bar
+    jump, bar gone, row count drop, outline moved). Only arms when
+    we were actually attacking -- a creature leaving the battle
+    list while walking is not a kill. was_attacking_hint covers
+    signals detected before note_attack_state() ran this tick (or
+    right after a loot reset _was_attacking) while attack.py still
+    knows an attack was active. Returns True when pending."""
+    global _kill_loot_pending
+    if not Config.getLoot():
+        return _kill_loot_pending
+    if not (_was_attacking or was_attacking_hint):
+        return _kill_loot_pending
+    if not _kill_loot_pending:
+        Console.log(f"Kill detected ({reason}), loot pending")
+    _kill_loot_pending = True
+    setHasLoot(True)
+    return _kill_loot_pending
+
+
 def note_attack_state(attacking: bool, now: float | None = None) -> bool:
     """Feed one tick's isAttacking() result. Returns True when a
-    kill loot is pending."""
+    kill loot is pending. Fallback kill signal only: under client
+    auto-retarget isAttacking stays True across kills and this
+    transition never fires -- note_kill() is the primary path."""
     global _was_attacking, _kill_loot_pending
     if attacking:
         _was_attacking = True
     elif _was_attacking:
         _was_attacking = False
-        _kill_loot_pending = True
-        setHasLoot(True)
+        note_kill("no longer attacking", was_attacking_hint=True)
     return _kill_loot_pending
 
 

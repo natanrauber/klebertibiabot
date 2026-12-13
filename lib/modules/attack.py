@@ -1,9 +1,10 @@
+import re
 import time
 
 from pyscreeze import Box
 
 from lib.config import ATTACK_KEY, STOP_ALL_ACTIONS_KEY, Config
-from lib.modules.loot import setHasLoot
+from lib.modules.loot import note_kill, setHasLoot
 from lib.utils.console import Console
 from lib.utils.image_locator import ImageLocator
 from lib.utils.interface import GameUI
@@ -65,6 +66,17 @@ ATTACK_TIMEOUT_SECONDS = 20
 ATTACK_OUTLINE_ABSENT_SECONDS = 0.8
 _BAR_JUMP_PIXELS = 25
 _outline_absent_since: float | None = None
+# Per-kill loot death signals (2026-12-13): the client auto-attacks
+# the next creature when the current one dies, so isAttacking never
+# goes False between kills and loot gated on that only ran after
+# everything was dead. hasTarget/isAttacking therefore report kills
+# directly to loot.note_kill(): HP-bar jump, bar disappearance,
+# battle row count decrease, red outline moving to another row.
+# Battle rows are 22px apart; the first row's HP bar sits at
+# battle.top + 32 (see _defTargetPixel).
+_BATTLE_ROW_PITCH = 22
+_prev_row_count: int | None = None
+_last_outline_row: int | None = None
 _prev_bar_present: bool | None = None
 _prev_bar_length: int | None = None
 _prev_bar_color_rank: int | None = None
@@ -227,6 +239,35 @@ def _bar_signature(frame, frame_origin):
     return length, rank
 
 
+def _battle_row_count(frame, frame_origin):
+    """How many battle rows currently show an HP bar, or None when
+    it cannot be read. A decrease while attacking means a creature
+    left the list -- under auto-retarget that is our kill, even
+    when the new first-row bar looks like the dead one's."""
+    battle = GameUI.getBattleWindow()
+    if frame is None or battle is None or _target_pixel_x is None:
+        return None
+    count = 0
+    row = 0
+    while True:
+        y = int(battle.top + 32 + row * _BATTLE_ROW_PITCH)
+        if y >= int(battle.top + battle.height):
+            break
+        samples = [
+            _frame_pixel(
+                frame, frame_origin[0], frame_origin[1],
+                _target_pixel_x + dx, y,
+            )
+            for dx in range(5)
+        ]
+        if sum(
+            1 for sp in samples if sp is not None and _is_bar_color(sp)
+        ) >= 2:
+            count += 1
+        row += 1
+    return count
+
+
 def _clear_attack_timing(reason: str) -> None:
     global _attack_start_time, _last_attack_issued_at
     global _last_outline_seen_at, _outline_absent_since
@@ -310,7 +351,19 @@ def hasTarget(frame=None, frame_origin=(0, 0)):
             _pixel = f"bar pixel {_pixel}"
     global _attack_start_time, _last_attack_issued_at, _last_outline_seen_at
     global _prev_bar_present, _prev_bar_length, _prev_bar_color_rank
+    global _prev_row_count
+    _row_count = _battle_row_count(frame, frame_origin)
+    _attack_was_active = (
+        _last_outline_seen_at is not None
+        or _attack_start_time is not None
+    )
     if not _hasTarget:
+        if _prev_bar_present and _attack_was_active:
+            # Bar was there, now gone, while attacking: the target
+            # died (last creature, or list emptied). Loot it.
+            note_kill("target bar gone", was_attacking_hint=True)
+        if _row_count is not None:
+            _prev_row_count = _row_count
         _attack_start_time = None
         _last_attack_issued_at = None
         _last_outline_seen_at = None
@@ -340,10 +393,26 @@ def hasTarget(frame=None, frame_origin=(0, 0)):
             )
         )
     ):
+        if _attack_was_active:
+            note_kill(
+                f"HP bar jumped {_prev_bar_length}->{_bar_length}px",
+                was_attacking_hint=True,
+            )
         _clear_attack_timing(
             f"HP bar jumped {_prev_bar_length}->{_bar_length}px "
             "(previous target died)"
         )
+    if _row_count is not None:
+        if (
+            _prev_row_count is not None
+            and _row_count < _prev_row_count
+            and _attack_was_active
+        ):
+            note_kill(
+                f"battle rows {_prev_row_count}->{_row_count}",
+                was_attacking_hint=True,
+            )
+        _prev_row_count = _row_count
     _prev_bar_present = True
     if _bar_length is not None:
         _prev_bar_length = _bar_length
@@ -469,6 +538,27 @@ def isAttacking(frame=None, frame_origin=(0, 0)):
         return False
     detail = _scan_red_outline(frame, frame_origin, battle)
     if detail is not None:
+        global _last_outline_row
+        # Outline on a different battle row than last time, while
+        # it was seen moments ago: the client auto-retargeted --
+        # the previous creature died. This is the signal that
+        # fires when isAttacking never goes False between kills.
+        _m = re.search(r"y=(\d+)", detail)
+        _y = int(_m.group(1)) if _m else None
+        if _y is not None:
+            _row = int((_y - battle.top) // _BATTLE_ROW_PITCH)
+            if (
+                _last_outline_row is not None
+                and _row != _last_outline_row
+                and _last_outline_seen_at is not None
+                and now - _last_outline_seen_at
+                < ATTACK_OUTLINE_MEMORY_SECONDS
+            ):
+                note_kill(
+                    "outline moved to another creature",
+                    was_attacking_hint=True,
+                )
+            _last_outline_row = _row
         _last_outline_seen_at = now
         _outline_absent_since = None
         _log_is_attacking(True, detail)

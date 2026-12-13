@@ -112,14 +112,25 @@ def executeAction() -> None:
     if Config.getAttack():
         _has_target()
 
-    # Per-kill loot: feed the kill tracker this tick's attacking
-    # state every tick (not only when hasLoot is already set), so the
-    # was-attacking -> no-longer-attacking transition is never missed
-    # while other creatures are still on screen. A pending kill loot
-    # runs before the next attack (and blocks it via hasLoot), so
-    # each kill is looted before retargeting.
+    # Per-kill loot: kills are reported by attack.py death signals
+    # (bar jump / bar gone / row count drop / outline moved) during
+    # _has_target()/_is_attacking() above, because the client
+    # auto-attacks the next creature and isAttacking never goes
+    # False between kills. note_attack_state is only the fallback
+    # transition signal. A pending kill loot has top priority: it
+    # runs even while isAttacking (Alt+Q on the corpse while the
+    # client already attacks the next creature), always before the
+    # bot issues its next attack/strike/walk. If the minimum loot
+    # interval has not elapsed, wait this tick instead of attacking
+    # first -- loot must never lose the race to retargeting.
     if Config.getAttack() and Config.getLoot():
         note_attack_state(_is_attacking())
+
+    if Config.getLoot() and kill_loot_pending():
+        if loot_due():
+            resources.set_current_action('loot')
+            return loot(reason="kill")
+        return
 
     if (
         Config.getLoot()
@@ -128,9 +139,7 @@ def executeAction() -> None:
         and loot_due()
     ):
         resources.set_current_action('loot')
-        return loot(
-            reason="kill" if kill_loot_pending() else "no longer attacking"
-        )
+        return loot(reason="no longer attacking")
 
     if Config.getAttack() and isAttackEnabled() and _has_target():
         if _is_attacking():
