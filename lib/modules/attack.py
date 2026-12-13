@@ -72,11 +72,15 @@ _prev_bar_color_rank: int | None = None
 # Width of the battle strip captured per tick. hasTarget samples the HP
 # bar at battle.left + 26 (Pagodera) / +28..+32 (Tibia.com) and
 # isAttacking reads the outline column at battle.left + 22 (+23 on
-# Tibia.com, whose battle list sits further right), so a 40px-wide strip
-# covers both with margin. A small region
-# grab is far cheaper than a full-screen screenshot, and it is taken fresh
-# every tick.
+# Tibia.com, whose battle list sits further right). On Tibia.com the
+# strip must also cover the whole first-row HP bar (+28..+168):
+# _bar_signature() measures its length to spot a dead creature being
+# replaced by a fresh one (bar jump -> retarget + per-kill loot), and
+# at the old 40px width only the first 12px of the bar were visible,
+# so the jump could never trigger. 175x189 is still a tiny region
+# grab vs a full frame. Pagodera keeps the narrow 40px strip.
 _BATTLE_STRIP_WIDTH = 40
+_BATTLE_STRIP_WIDTH_TIBIA = 175
 
 # Last logged results, so diagnostics print on state change only instead
 # of every tick.
@@ -154,7 +158,8 @@ def capture_battle_frame():
     region = Box(
         int(battle.left),
         int(battle.top),
-        _BATTLE_STRIP_WIDTH,
+        _BATTLE_STRIP_WIDTH if Config.getOTServer()
+        else _BATTLE_STRIP_WIDTH_TIBIA,
         int(battle.height),
     )
     frame = ImageLocator.screenshot_region_rgb(region)

@@ -10,7 +10,13 @@ from lib.modules.attack import (
 )
 from lib.modules.clean import Cleaner, cleanerAmount
 from lib.modules.heal import Healer
-from lib.modules.loot import hasLoot, loot
+from lib.modules.loot import (
+    hasLoot,
+    kill_loot_pending,
+    loot,
+    loot_due,
+    note_attack_state,
+)
 from lib.modules.stats_worker import StatsWorker
 from lib.modules.strike import Strike
 from lib.modules.walk import walk, walkOnCooldown
@@ -106,9 +112,25 @@ def executeAction() -> None:
     if Config.getAttack():
         _has_target()
 
-    if Config.getLoot() and hasLoot() and not _is_attacking():
+    # Per-kill loot: feed the kill tracker this tick's attacking
+    # state every tick (not only when hasLoot is already set), so the
+    # was-attacking -> no-longer-attacking transition is never missed
+    # while other creatures are still on screen. A pending kill loot
+    # runs before the next attack (and blocks it via hasLoot), so
+    # each kill is looted before retargeting.
+    if Config.getAttack() and Config.getLoot():
+        note_attack_state(_is_attacking())
+
+    if (
+        Config.getLoot()
+        and hasLoot()
+        and not _is_attacking()
+        and loot_due()
+    ):
         resources.set_current_action('loot')
-        return loot()
+        return loot(
+            reason="kill" if kill_loot_pending() else "no longer attacking"
+        )
 
     if Config.getAttack() and isAttackEnabled() and _has_target():
         if _is_attacking():
