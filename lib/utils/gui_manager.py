@@ -19,6 +19,7 @@ from lib.modules.walk import getHuntList, setHunt
 from lib.setup import setup
 from lib.uid import uid
 from lib.utils import crash, resources
+from lib.utils.pause_hotkey import PauseHotkey
 from lib.utils.console import Console
 from lib.utils.dir import Dir
 from lib.utils.folder_manager import FolderManager
@@ -330,14 +331,18 @@ class GUIManager:
         self.rootWindow.after(int(time_to_wait), self.close)
 
     def close(self):
+        if getattr(self, "_pause_hotkey", None) is not None:
+            self._pause_hotkey.stop()
         self.pause()
         self.rootWindow.destroy()
         self.rootWindow.quit()
 
-    def resume(self):
-        self.rootWindow.focus()
+    def resume(self, focus=True):
+        if focus:
+            self.rootWindow.focus()
         Status.resume()
-        self.rootWindow.focus()
+        if focus:
+            self.rootWindow.focus()
         self.button_pause.config(state=tk.NORMAL, text="Pause")
         self.button_resume.config(state=tk.DISABLED, text="Running")
         self.button_reload.config(state=tk.DISABLED)
@@ -346,8 +351,9 @@ class GUIManager:
         )  # create a "loop_thread" thread to run "main_loop"
         loop_thread.start()  # start the "loop_thread"
 
-    def pause(self):
-        self.rootWindow.focus()
+    def pause(self, focus=True):
+        if focus:
+            self.rootWindow.focus()
         Status.pause()  # stops the "main_loop"
         self.button_resume.config(state=tk.NORMAL, text="Resume")
         self.button_pause.config(state=tk.DISABLED, text="Paused")
@@ -1052,6 +1058,27 @@ class GUIManager:
             HWND, 34, byref(c_int(0x00312C8D)), sizeof(c_int)
         )
 
+    def _toggle_pause_hotkey(self):
+        # Global Pause key, pressed while Tibia may be focused:
+        # same state as the Pause/Resume buttons, but never steal
+        # focus from the game.
+        target = "RUNNING" if Status.is_paused() else "PAUSED"
+        Console.log(f"Pause key: {target}")
+        if Status.is_paused():
+            self.resume(focus=False)
+        else:
+            self.pause(focus=False)
+
+    def _pause_hotkey_poll(self):
+        # Listener thread only queues; toggling (Tk widgets) runs
+        # here on the GUI thread.
+        try:
+            if getattr(self, "_pause_hotkey", None) is not None:
+                self._pause_hotkey.poll()
+        except Exception:  # noqa: BLE001 - hotkey never breaks GUI
+            pass
+        self.rootWindow.after(50, self._pause_hotkey_poll)
+
     def _auto_pause(self):
         # Same state as pressing Pause; only when actually running
         # so a spike while already paused changes nothing.
@@ -1077,6 +1104,9 @@ class GUIManager:
         self.apply_window_layout()
         if crash_path:
             Console.log(f"Crash log: {crash_path}")
+        self._pause_hotkey = PauseHotkey(self._toggle_pause_hotkey)
+        self._pause_hotkey.start()
+        self.rootWindow.after(50, self._pause_hotkey_poll)
         resources.set_auto_pause_callback(self._auto_pause)
         resources.set_is_paused_provider(Status.is_paused)
         self.rootWindow.after(2000, self._resources_tick)
