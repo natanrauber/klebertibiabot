@@ -2,6 +2,7 @@ import time
 from datetime import datetime
 
 from lib.action import executeAction
+from lib.utils import resources
 from lib.utils.status import Status
 
 
@@ -21,6 +22,7 @@ def main_loop() -> None:
         # starving the Tk main thread and the game. 30ms floor
         # (~33 ticks/s max) is well above the action cadence.
         elapsed = time.monotonic() - tick_start
+        resources.note_slow_tick(elapsed)
         if elapsed < 0.03:
             time.sleep(0.03 - elapsed)
 

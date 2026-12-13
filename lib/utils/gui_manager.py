@@ -1034,7 +1034,7 @@ class GUIManager:
             resources.maybe_log()
         except Exception:  # noqa: BLE001 - monitor never breaks GUI
             pass
-        self.rootWindow.after(30000, self._resources_tick)
+        self.rootWindow.after(5000, self._resources_tick)
 
     def start(self):
         crash_path = crash.install()

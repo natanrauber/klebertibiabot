@@ -24,6 +24,9 @@ import time
 from lib.utils.console import Console
 
 LOG_INTERVAL_SECONDS = 30.0
+# Sample every 5s for spike detection (5-reading average = last
+# ~25s); the log line itself still only prints every 30s.
+SAMPLE_INTERVAL_SECONDS = 5.0
 GROWTH_WARN_BYTES = 200 * 1024 * 1024
 
 # --- Auto-pause on resource spike (tune here) ---
@@ -44,9 +47,17 @@ SPIKE_CPU_PERCENT = 90.0
 SPIKE_CPU_READINGS = 3
 SPIKE_REARM_RATIO = 1.20
 SPIKE_COOLDOWN_SECONDS = 600.0
+# Sustained-growth rule: a slow leak on a ~100MB process never
+# trips +50% vs the 25s average, so also auto-pause when RSS
+# reaches baseline + BASELINE_GROWTH_PAUSE_BYTES or
+# BASELINE_GROWTH_RATIO x baseline, once per episode.
+BASELINE_GROWTH_PAUSE_BYTES = 150 * 1024 * 1024
+BASELINE_GROWTH_RATIO = 2.0
 
 _baseline_rss: int | None = None
 _last_log_at: float | None = None
+_last_sample_at: float | None = None
+_cpu_error_logged = False
 _last_cpu_seconds: float | None = None
 _last_cpu_wall: float | None = None
 _last_error: str | None = None
@@ -66,7 +77,7 @@ def set_auto_pause_callback(callback) -> None:
     _auto_pause_callback = callback
 
 
-def _check_spike(now, rss, cpu_percent):
+def _check_spike(now, rss, cpu_percent, baseline=None):
     """Returns a SPIKE log line when auto-pause should fire."""
     global _cpu_high_streak, _spike_armed, _spike_paused_at
     history = _rss_history[-SPIKE_HISTORY_READINGS:]
@@ -74,6 +85,14 @@ def _check_spike(now, rss, cpu_percent):
     # Re-arm once readings normalize or cooldown expires.
     if not _spike_armed:
         normalized = avg is not None and rss <= avg * SPIKE_REARM_RATIO
+        if baseline:
+            # A plateaued leak must not re-arm via the average
+            # catching up; require real clearance below the
+            # baseline-growth threshold (with hysteresis).
+            normalized = normalized and (
+                rss < baseline + BASELINE_GROWTH_PAUSE_BYTES * 2 / 3
+                and rss < baseline * (BASELINE_GROWTH_RATIO - 0.2)
+            )
         cooled = (
             _spike_paused_at is not None
             and now - _spike_paused_at >= SPIKE_COOLDOWN_SECONDS
@@ -96,6 +115,17 @@ def _check_spike(now, rss, cpu_percent):
                 f"avg {avg / 1048576:.0f} MB (+{pct:.0f}%) "
                 "— auto-paused"
             )
+    if line is None and _spike_armed and baseline:
+        if (
+            rss >= baseline + BASELINE_GROWTH_PAUSE_BYTES
+            or rss >= baseline * BASELINE_GROWTH_RATIO
+        ):
+            line = (
+                f"Resources: SPIKE RSS {rss / 1048576:.0f} MB vs "
+                f"baseline {baseline / 1048576:.0f} MB "
+                f"(+{(rss - baseline) / 1048576:.0f} MB sustained "
+                "growth) — auto-paused"
+            )
     if line is None and _spike_armed and (
         _cpu_high_streak >= SPIKE_CPU_READINGS
     ):
@@ -117,6 +147,50 @@ def _check_spike(now, rss, cpu_percent):
     return line
 _last_tick_count = 0
 _last_tick_wall: float | None = None
+
+
+SLOW_TICK_SECONDS = 0.25
+SLOW_TICK_LOG_INTERVAL_SECONDS = 5.0
+_current_action = "idle"
+_last_slow_log_at: float | None = None
+_slow_suppressed = 0
+
+
+def set_current_action(name: str) -> None:
+    """Name the action/module the main loop is executing, so a
+    slow-tick log can blame the right module."""
+    global _current_action
+    _current_action = name
+
+
+def note_slow_tick(duration: float, now=None):
+    """Log ticks slower than SLOW_TICK_SECONDS, throttled to one
+    line per SLOW_TICK_LOG_INTERVAL_SECONDS with a suppressed
+    count, naming the action that ran that tick."""
+    global _last_slow_log_at, _slow_suppressed
+    if duration < SLOW_TICK_SECONDS:
+        return None
+    if now is None:
+        now = time.monotonic()
+    if (
+        _last_slow_log_at is not None
+        and now - _last_slow_log_at < SLOW_TICK_LOG_INTERVAL_SECONDS
+    ):
+        _slow_suppressed += 1
+        return None
+    extra = (
+        f" (+{_slow_suppressed} more slow ticks suppressed)"
+        if _slow_suppressed
+        else ""
+    )
+    _slow_suppressed = 0
+    _last_slow_log_at = now
+    line = (
+        f"Slow tick: {_current_action} took "
+        f"{duration * 1000:.0f}ms{extra}"
+    )
+    Console.log(line)
+    return line
 
 
 def note_tick() -> None:
@@ -215,30 +289,52 @@ def handle_count():
     return None
 
 
+def _filetime_to_seconds(ft):
+    # FILETIME is 100ns units split across two DWORDs.
+    return ((ft.dwHighDateTime << 32) | ft.dwLowDateTime) / 1e7
+
+
 def _cpu_seconds_windows():
+    # Proper argtypes/restype are essential: without them ctypes
+    # truncates the 64-bit HANDLE from GetCurrentProcess to a
+    # 32-bit int, GetProcessTimes fails with an invalid handle,
+    # and CPU stayed "n/a" forever on Natan's machine (the RSS
+    # reader already set restype, which is why RSS worked).
+    global _last_error
     import ctypes
     from ctypes import wintypes
 
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.argtypes = []
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.GetProcessTimes.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+    ]
+    kernel32.GetProcessTimes.restype = wintypes.BOOL
     creation = wintypes.FILETIME()
     exit_time = wintypes.FILETIME()
     kernel = wintypes.FILETIME()
     user = wintypes.FILETIME()
-    handle = ctypes.windll.kernel32.GetCurrentProcess()
-    ok = ctypes.windll.kernel32.GetProcessTimes(
-        handle,
+    ctypes.set_last_error(0)
+    ok = kernel32.GetProcessTimes(
+        kernel32.GetCurrentProcess(),
         ctypes.byref(creation),
         ctypes.byref(exit_time),
         ctypes.byref(kernel),
         ctypes.byref(user),
     )
     if not ok:
+        _last_error = (
+            "GetProcessTimes failed, Win32 error "
+            f"{ctypes.get_last_error()}"
+        )
         return None
 
-    def _to_seconds(ft):
-        # FILETIME is 100ns units.
-        return ((ft.dwHighDateTime << 32) | ft.dwLowDateTime) / 1e7
-
-    return _to_seconds(kernel) + _to_seconds(user)
+    return _filetime_to_seconds(kernel) + _filetime_to_seconds(user)
 
 
 def rss_bytes():
@@ -262,7 +358,8 @@ def cpu_seconds():
         if os.name == "nt":
             return _cpu_seconds_windows()
         return time.process_time()
-    except Exception:  # noqa: BLE001 - monitor must never break the bot
+    except Exception as e:  # noqa: BLE001 - never break the bot
+        globals()["_last_error"] = f"cpu read raised {e!r}"
         return None
 
 
@@ -293,30 +390,35 @@ def _format_line(
     return line
 
 
+
 def maybe_log(now=None, rss=None, cpu=None, force=False):
-    """Log resources at startup (first call) and then once per
-    LOG_INTERVAL_SECONDS. Arguments are injectable for tests.
-    Returns the logged line, or None when nothing was logged."""
-    global _baseline_rss, _last_log_at, _error_logged
+    """Sample resources every SAMPLE_INTERVAL_SECONDS (5s, for
+    spike detection) and log a line every LOG_INTERVAL_SECONDS
+    (30s), at startup, and immediately on spike. Called by the
+    GUI timer every 5s. Arguments injectable for tests. Returns
+    the logged line, or None when sampled without logging.
+
+    CPU% is percent of ONE core (100% = one core saturated; can
+    exceed 100 on multi-thread load), not divided by core count,
+    so the sustained-CPU spike threshold stays meaningful."""
+    global _baseline_rss, _last_log_at, _last_sample_at, _error_logged
+    global _cpu_error_logged
     global _last_cpu_seconds, _last_cpu_wall
     global _last_tick_count, _last_tick_wall
     if now is None:
         now = time.monotonic()
     if (
         not force
-        and _last_log_at is not None
-        and now - _last_log_at < LOG_INTERVAL_SECONDS
+        and _last_sample_at is not None
+        and now - _last_sample_at < SAMPLE_INTERVAL_SECONDS
     ):
         return None
+    _last_sample_at = now
     if rss is None:
         rss = rss_bytes()
     if cpu is None:
         cpu = cpu_seconds()
     if rss is None:
-        # Record attempt time (retry next interval) but NEVER stay
-        # silent: the first failure logs its reason once. Silence
-        # here is exactly why the 2026-12-12 run had no lines.
-        _last_log_at = now
         if not _error_logged:
             _error_logged = True
             Console.log(
@@ -328,6 +430,16 @@ def maybe_log(now=None, rss=None, cpu=None, force=False):
     if _error_logged:
         _error_logged = False
         Console.log("Resources: counters recovered")
+    if cpu is None and not _cpu_error_logged:
+        _cpu_error_logged = True
+        Console.log(
+            "Resources: CPU unavailable "
+            f"({_last_error or 'unknown error'}); "
+            "will keep retrying"
+        )
+    if cpu is not None and _cpu_error_logged:
+        _cpu_error_logged = False
+        Console.log("Resources: CPU counter recovered")
     if _baseline_rss is None:
         _baseline_rss = rss
     cpu_percent = None
@@ -340,6 +452,14 @@ def maybe_log(now=None, rss=None, cpu=None, force=False):
     if cpu is not None:
         _last_cpu_seconds = cpu
         _last_cpu_wall = now
+    spike_line = _check_spike(now, rss, cpu_percent, _baseline_rss)
+    due = (
+        force
+        or _last_log_at is None
+        or now - _last_log_at >= LOG_INTERVAL_SECONDS
+    )
+    if not due:
+        return spike_line
     tick_rate = None
     if _last_tick_wall is not None and now > _last_tick_wall:
         tick_rate = (_ticks - _last_tick_count) / (now - _last_tick_wall)
@@ -353,5 +473,4 @@ def maybe_log(now=None, rss=None, cpu=None, force=False):
         tick_rate=tick_rate,
     )
     Console.log(line)
-    _check_spike(now, rss, cpu_percent)
     return line

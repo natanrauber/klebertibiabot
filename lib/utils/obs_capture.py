@@ -40,6 +40,7 @@ Base/Output resolution to the client-area size also helps, since the
 virtual camera's formats follow the OBS output size.
 """
 
+import threading
 import time
 
 import cv2
@@ -70,6 +71,12 @@ _MAX_READ_FAILURES = 5
 # frame for 40ms cuts most of that churn while staying fresher
 # than the camera's own 30fps frame interval.
 _FRAME_CACHE_TTL = 0.04
+
+# A background reader thread owns cap.read() (which can block
+# indefinitely when OBS delivers late) and keeps only the newest
+# frame; read_frame() never blocks the main loop on the device.
+# Frames older than this are treated as no frame (OBS stopped).
+_FRAME_STALE_SECONDS = 1.0
 
 
 def _find_tibia_window():
@@ -108,6 +115,13 @@ class ObsCapture:
         self.camera_index = camera_index
         self._cap = None
         self._pending_frame = None
+        self._reader_thread = None
+        self._reader_stop = threading.Event()
+        self._frame_lock = threading.Lock()
+        self._latest_frame = None
+        self._latest_at = 0.0
+        self._latest_seq = 0
+        self._converted_seq = -1
         self._cached_rgb = None
         self._cached_at = 0.0
         self._read_failures = 0
@@ -118,15 +132,83 @@ class ObsCapture:
         self.requested_size = None
         self.last_error = None
 
+    def _start_reader(self):
+        if self._reader_thread is not None and self._reader_thread.is_alive():
+            return
+        self._reader_stop.clear()
+        if self._pending_frame is not None:
+            with self._frame_lock:
+                self._latest_frame = self._pending_frame
+                self._latest_at = time.monotonic()
+                self._latest_seq += 1
+            self._pending_frame = None
+        self._reader_thread = threading.Thread(
+            target=self._reader_loop, daemon=True,
+            name="obs-frame-reader",
+        )
+        self._reader_thread.start()
+
+    def _reader_loop(self):
+        # Sole owner of cap.read(): blocking here is fine, it
+        # never stalls the main loop. Keeps only the newest frame.
+        while not self._reader_stop.is_set():
+            cap = self._cap
+            if cap is None:
+                return
+            try:
+                ok, frame = cap.read()
+            except Exception as e:  # noqa: BLE001 - device died
+                ok, frame = False, None
+                self.last_error = (
+                    f"camera index {self.camera_index} "
+                    f"({self.backend_name}) read raised {e!r}"
+                )
+            if self._reader_stop.is_set():
+                return
+            if ok and frame is not None:
+                self._read_failures = 0
+                with self._frame_lock:
+                    self._latest_frame = frame
+                    self._latest_at = time.monotonic()
+                    self._latest_seq += 1
+            else:
+                self._read_failures += 1
+                if self._read_failures >= _MAX_READ_FAILURES:
+                    # Device stopped/restarted in OBS: drop it so
+                    # the next read_frame() reopens instead of
+                    # failing forever.
+                    if self.last_error is None:
+                        self.last_error = (
+                            f"camera index {self.camera_index} "
+                            f"({self.backend_name}) opened but frame "
+                            "read failed"
+                        )
+                    if self._cap is cap:
+                        self._cap = None
+                    try:
+                        cap.release()
+                    except Exception:  # noqa: BLE001 - best effort
+                        pass
+                    return
+                time.sleep(0.01)
+
     def close(self):
         """Release the video device (called when the camera index
         changes or the capture source switches away)."""
+        self._reader_stop.set()
         if self._cap is not None:
             try:
                 self._cap.release()
             except Exception:  # noqa: BLE001 - best effort only
                 pass
             self._cap = None
+        if self._reader_thread is not None:
+            self._reader_thread.join(timeout=0.5)
+            self._reader_thread = None
+        with self._frame_lock:
+            self._latest_frame = None
+            self._latest_at = 0.0
+        self._converted_seq = -1
         self._pending_frame = None
         self._cached_rgb = None
         self._cached_at = 0.0
@@ -248,6 +330,7 @@ class ObsCapture:
                     self._cap = cap
                     self._read_failures = 0
                     self.last_error = None
+                    self._start_reader()
                     return True
                 score = (
                     abs(self.frame_size[0] - desired[0]) / desired[0]
@@ -274,6 +357,7 @@ class ObsCapture:
                 self._cap = cap
                 self._read_failures = 0
                 self.last_error = None
+                self._start_reader()
                 return True
             reasons.append(self.last_error)
         self.last_error = (
@@ -288,8 +372,8 @@ class ObsCapture:
         or None when the camera cannot be opened or no frame arrives
         (reason in `last_error`). cv2 returns BGR; callers of this
         module expect RGB (the same values pyautogui.pixel/screenshot
-        return). Reads the device directly on each call (no
-        background thread)."""
+        return). A background reader thread owns the blocking device
+        read and keeps the newest frame; this never blocks."""
         if (
             self._cached_rgb is not None
             and time.monotonic() - self._cached_at < _FRAME_CACHE_TTL
@@ -297,31 +381,25 @@ class ObsCapture:
             return self._cached_rgb
         if not self._open():
             return None
-        if self._pending_frame is not None:
-            frame = self._pending_frame
-            self._pending_frame = None
-            ok = True
-        else:
-            try:
-                ok, frame = self._cap.read()
-            except Exception as e:  # noqa: BLE001 - device read failed
-                ok, frame = False, None
+        # Non-blocking: take the reader thread's newest frame.
+        # cap.read() can block indefinitely on a late OBS frame;
+        # that stall used to land directly on the main loop.
+        with self._frame_lock:
+            frame = self._latest_frame
+            frame_at = self._latest_at
+            seq = self._latest_seq
+        if frame is None or time.monotonic() - frame_at > _FRAME_STALE_SECONDS:
+            if self.last_error is None:
                 self.last_error = (
                     f"camera index {self.camera_index} "
-                    f"({self.backend_name}) read raised {e!r}"
+                    f"({self.backend_name}) delivered no fresh frame "
+                    f"in {_FRAME_STALE_SECONDS:.0f}s — is OBS Virtual "
+                    "Camera still started?"
                 )
-        if not ok or frame is None:
-            self._read_failures += 1
-            if self.last_error is None or "read" not in self.last_error:
-                self.last_error = (
-                    f"camera index {self.camera_index} "
-                    f"({self.backend_name}) opened but frame read failed"
-                )
-            if self._read_failures >= _MAX_READ_FAILURES:
-                # Device probably stopped/restarted in OBS; close so
-                # the next call reopens it instead of failing forever.
-                self.close()
             return None
+        if seq == self._converted_seq and self._cached_rgb is not None:
+            self._cached_at = time.monotonic()
+            return self._cached_rgb
         self._read_failures = 0
         try:
             height, width = frame.shape[0], frame.shape[1]
@@ -349,6 +427,7 @@ class ObsCapture:
             return None
         self.last_error = None
         self._cached_rgb = rgb
+        self._converted_seq = seq
         self._cached_at = time.monotonic()
         return rgb
 

@@ -24,6 +24,7 @@ def executeAction() -> None:
     # itself is emitted by a GUI timer, independent of RUNNING
     # state -- gating it on this loop is why it stayed silent).
     resources.note_tick()
+    resources.set_current_action('checks')
     if not WindowManager.isActive("Tibia"):
         WindowManager.activate("Tibia -")
     # Projector window only exists in the Tibia.com screen-capture
@@ -36,6 +37,7 @@ def executeAction() -> None:
         WindowManager.activate("Projector")
 
     if Status.is_sleeping():
+        resources.set_current_action('sleeping')
         time.sleep(1)
         return executeAction()
 
@@ -105,14 +107,17 @@ def executeAction() -> None:
         _has_target()
 
     if Config.getLoot() and hasLoot() and not _is_attacking():
+        resources.set_current_action('loot')
         return loot()
 
     if Config.getAttack() and isAttackEnabled() and _has_target():
         if _is_attacking():
             if Config.getStrike() and not Strike.onCooldown():
+                resources.set_current_action('strike')
                 return Strike.use()
         else:
             if not hasLoot():
+                resources.set_current_action('attack')
                 return attack()
 
     if Config.getWalk() and not walkOnCooldown():
@@ -120,4 +125,5 @@ def executeAction() -> None:
             return
         if Config.getLoot() and hasLoot():
             return
+        resources.set_current_action('walk')
         return walk()
