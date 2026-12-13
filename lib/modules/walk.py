@@ -180,8 +180,17 @@ def _maybeStuck():
 
 def _isStuck():
     if _maybeStuck():
+        # last_map_view.png is a crop of the map region itself, so
+        # match it inside the map region only. The old get_pos()
+        # took a full-monitor screenshot and matchTemplate over
+        # 1366x768 every walk tick -- a major CPU cost for a
+        # yes/no "map unchanged" check.
         _last_map_view = f"{Dir.TEMP}/last_map_view.png"
-        _box = ImageLocator.get_pos(_last_map_view)
+        _box = ImageLocator.get_pos_on_region(
+            _last_map_view,
+            GameUI.getMap(),
+            grayscale=True,
+        )
         if isinstance(_box, Box):
             return True
     return False

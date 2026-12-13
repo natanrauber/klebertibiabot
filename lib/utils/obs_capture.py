@@ -58,8 +58,11 @@ _BACKENDS = (
 # Requested frame rate. The requested frame SIZE is the Tibia
 # client-area size (see module docstring): native resolution means
 # OBS does no scaling and composite() needs no resize, so templates
-# match pixel-for-pixel like a real screenshot.
-_REQUEST_FPS = 30
+# match pixel-for-pixel like a real screenshot. 15fps is plenty
+# for the bot's ~7-20 ticks/s cadence (attack grace is 1s) and
+# halves the DirectShow decode load vs 30fps -- sustained CPU
+# over 100% of one core was the 2026-12-13 auto-pause trigger.
+_REQUEST_FPS = 15
 
 # Consecutive failed reads before the device is closed and reopened
 # on the next call (e.g. Virtual Camera stopped/restarted in OBS).
@@ -367,20 +370,15 @@ class ObsCapture:
         )
         return False
 
-    def read_frame(self):
-        """Latest virtual-camera frame as an RGB NumPy array (H, W, 3),
-        or None when the camera cannot be opened or no frame arrives
-        (reason in `last_error`). cv2 returns BGR; callers of this
-        module expect RGB (the same values pyautogui.pixel/screenshot
-        return). A background reader thread owns the blocking device
-        read and keeps the newest frame; this never blocks."""
-        if (
-            self._cached_rgb is not None
-            and time.monotonic() - self._cached_at < _FRAME_CACHE_TTL
-        ):
-            return self._cached_rgb
+    def _latest_raw_frame(self):
+        """Newest BGR frame from the reader thread as (frame, seq),
+        or (None, -1) with `last_error` set. No color conversion:
+        region callers slice first and convert only their region
+        (battle strip 40x189, map 106x109) instead of converting
+        the full 1020x736 frame every tick -- that full-frame
+        BGR->RGB was a steady CPU tax at tick rate."""
         if not self._open():
-            return None
+            return None, -1
         # Non-blocking: take the reader thread's newest frame.
         # cap.read() can block indefinitely on a late OBS frame;
         # that stall used to land directly on the main loop.
@@ -396,10 +394,7 @@ class ObsCapture:
                     f"in {_FRAME_STALE_SECONDS:.0f}s — is OBS Virtual "
                     "Camera still started?"
                 )
-            return None
-        if seq == self._converted_seq and self._cached_rgb is not None:
-            self._cached_at = time.monotonic()
-            return self._cached_rgb
+            return None, -1
         self._read_failures = 0
         try:
             height, width = frame.shape[0], frame.shape[1]
@@ -417,9 +412,29 @@ class ObsCapture:
                     f"({width}x{height}) — wrong camera index, or the "
                     "OBS source is not showing the game"
                 )
-                return None
+                return None, -1
         except Exception:  # noqa: BLE001 - diagnostics are best effort
             pass
+        return frame, seq
+
+    def read_frame(self):
+        """Latest virtual-camera frame as an RGB NumPy array (H, W, 3),
+        or None when the camera cannot be opened or no frame arrives
+        (reason in `last_error`). cv2 returns BGR; callers of this
+        module expect RGB (the same values pyautogui.pixel/screenshot
+        return). A background reader thread owns the blocking device
+        read and keeps the newest frame; this never blocks."""
+        if (
+            self._cached_rgb is not None
+            and time.monotonic() - self._cached_at < _FRAME_CACHE_TTL
+        ):
+            return self._cached_rgb
+        frame, seq = self._latest_raw_frame()
+        if frame is None:
+            return None
+        if seq == self._converted_seq and self._cached_rgb is not None:
+            self._cached_at = time.monotonic()
+            return self._cached_rgb
         try:
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         except Exception as e:  # noqa: BLE001 - frame conversion failed
@@ -430,6 +445,51 @@ class ObsCapture:
         self._converted_seq = seq
         self._cached_at = time.monotonic()
         return rgb
+
+    def region_rgb(self, region: Box):
+        """RGB NumPy array of `region` (virtual-screen coordinates),
+        black where the client area does not cover it, or None on
+        failure. Slices the raw BGR frame first and converts only
+        the region -- the per-tick battle strip/map checks never
+        pay a full-frame conversion. Native-size frames only; a
+        size mismatch falls back to composite_region's resize path
+        via the caller."""
+        frame, _seq = self._latest_raw_frame()
+        if frame is None:
+            return None
+        client = self.client_rect()
+        if client is None:
+            return None
+        if frame.shape[1] != int(client.width) or frame.shape[0] != int(
+            client.height
+        ):
+            return None
+        self.last_error = None
+        import numpy as np
+
+        canvas = np.zeros(
+            (int(region.height), int(region.width), 3), dtype=np.uint8
+        )
+        ox0 = max(int(client.left), int(region.left))
+        oy0 = max(int(client.top), int(region.top))
+        ox1 = min(
+            int(client.left) + int(client.width),
+            int(region.left) + int(region.width),
+        )
+        oy1 = min(
+            int(client.top) + int(client.height),
+            int(region.top) + int(region.height),
+        )
+        if ox1 <= ox0 or oy1 <= oy0:
+            return canvas
+        fx0, fy0 = ox0 - int(client.left), oy0 - int(client.top)
+        fx1, fy1 = fx0 + (ox1 - ox0), fy0 + (oy1 - oy0)
+        crop_bgr = frame[fy0:fy1, fx0:fx1]
+        canvas[
+            oy0 - int(region.top):oy1 - int(region.top),
+            ox0 - int(region.left):ox1 - int(region.left),
+        ] = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2RGB)
+        return canvas
 
     def client_rect(self):
         """The game window's CLIENT area in virtual-screen coordinates

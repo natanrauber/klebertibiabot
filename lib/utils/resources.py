@@ -35,16 +35,21 @@ GROWTH_WARN_BYTES = 200 * 1024 * 1024
 # least SPIKE_MIN_DELTA_BYTES absolute growth (noise guard at
 # small sizes). CPU alone pauses only when sustained at/above
 # SPIKE_CPU_PERCENT for SPIKE_CPU_READINGS consecutive readings
-# (a single 30s CPU burst is normal during template matching).
+# (6 x 5s = 30s sustained; Natan's 2026-12-13 test showed 3
+# readings reacted too fast -- normal attack/walk bursts run
+# 90-134% of one core, and he wants a few more seconds to
+# validate before the trigger fires).
 # After auto-pausing, the detector disarms until readings
 # normalize (RSS back within SPIKE_REARM_RATIO of the average)
 # or SPIKE_COOLDOWN_SECONDS pass, so resuming manually is never
-# fought by an immediate re-pause.
+# fought by an immediate re-pause. While paused (auto or manual)
+# the detector never fires or logs SPIKE at all, and a manual
+# resume starts a fresh sustained window from zero.
 SPIKE_HISTORY_READINGS = 5
 SPIKE_RSS_RATIO = 1.50
 SPIKE_MIN_DELTA_BYTES = 100 * 1024 * 1024
 SPIKE_CPU_PERCENT = 90.0
-SPIKE_CPU_READINGS = 3
+SPIKE_CPU_READINGS = 6
 SPIKE_REARM_RATIO = 1.20
 SPIKE_COOLDOWN_SECONDS = 600.0
 # Sustained-growth rule: a slow leak on a ~100MB process never
@@ -68,6 +73,8 @@ _cpu_high_streak = 0
 _spike_armed = True
 _spike_paused_at: float | None = None
 _auto_pause_callback = None
+_is_paused_provider = None
+_was_paused = False
 
 
 def set_auto_pause_callback(callback) -> None:
@@ -77,9 +84,40 @@ def set_auto_pause_callback(callback) -> None:
     _auto_pause_callback = callback
 
 
-def _check_spike(now, rss, cpu_percent, baseline=None):
+def set_is_paused_provider(provider) -> None:
+    """GUI registers Status.is_paused here so the detector can
+    stay silent while paused (auto or manual) and demand a fresh
+    sustained window after a manual resume."""
+    global _is_paused_provider
+    _is_paused_provider = provider
+
+
+def _check_spike(now, rss, cpu_percent, baseline=None, paused=None):
     """Returns a SPIKE log line when auto-pause should fire."""
     global _cpu_high_streak, _spike_armed, _spike_paused_at
+    global _was_paused
+    if paused is None and _is_paused_provider is not None:
+        try:
+            paused = bool(_is_paused_provider())
+        except Exception:  # noqa: BLE001 - never break monitor
+            paused = False
+    if paused:
+        # Already paused (auto or manual): never fire or log
+        # SPIKE. The 2026-12-13 log re-fired every 5s while
+        # paused because the CPU streak kept counting and the
+        # re-arm cooldown logic let it trigger again. Reset the
+        # streak so a manual resume needs a fresh full window.
+        _was_paused = True
+        _cpu_high_streak = 0
+        _rss_history.append(rss)
+        del _rss_history[:-20]
+        return None
+    if _was_paused:
+        # Just resumed: fresh sustained window from zero, so the
+        # first high reading after Resume cannot instantly
+        # re-pause.
+        _was_paused = False
+        _cpu_high_streak = 0
     history = _rss_history[-SPIKE_HISTORY_READINGS:]
     avg = sum(history) / len(history) if history else None
     # Re-arm once readings normalize or cooldown expires.
@@ -99,9 +137,15 @@ def _check_spike(now, rss, cpu_percent, baseline=None):
         )
         if normalized or cooled:
             _spike_armed = True
-    if cpu_percent is not None and cpu_percent >= SPIKE_CPU_PERCENT:
+    if (
+        _spike_armed
+        and cpu_percent is not None
+        and cpu_percent >= SPIKE_CPU_PERCENT
+    ):
         _cpu_high_streak += 1
     else:
+        # Also reset while disarmed: otherwise the streak built
+        # up during cooldown fires the instant it re-arms.
         _cpu_high_streak = 0
     line = None
     if _spike_armed and avg is not None and len(history) >= 3:

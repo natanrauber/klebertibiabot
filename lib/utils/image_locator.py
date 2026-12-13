@@ -13,6 +13,16 @@ from lib.utils.dir import Dir
 
 ImageGrab.grab = partial(ImageGrab.grab, all_screens=True)
 
+# Cap OpenCV's internal thread pool: matchTemplate/cvtColor fan
+# out over every core by default, which is how a ~100MB bot
+# sustains >100% CPU (of one core) and trips the resource
+# auto-pause. Two threads keep matches fast without saturating
+# the machine the game also runs on.
+try:
+    cv2.setNumThreads(2)
+except Exception:  # noqa: BLE001 - best effort only
+    pass
+
 # Templates are fixed files; loading each one once instead of re-reading
 # (cv2.imread + PNG decode) on every match is a free win. Keyed by
 # (path, grayscale).
@@ -214,6 +224,22 @@ class ImageLocator:
             height = int(region.height)
             if width <= 0 or height <= 0:
                 return None
+            if Config.getCaptureSource() == "obs":
+                # Fast path: slice the raw BGR frame and convert
+                # only this region. The PIL composite path converted
+                # the full 1020x736 frame every tick for a 40px
+                # battle strip / 106px map -- steady CPU tax.
+                # region_rgb returns None on size mismatch/failure;
+                # fall through to the composite path then.
+                global _obs_fallback_logged, _obs_active_logged
+                obs = _obs_capture()
+                arr = obs.region_rgb(region)
+                if arr is not None:
+                    _obs_fallback_logged = False
+                    if not _obs_active_logged:
+                        Console.log(f"Capture: {obs.status_message()}")
+                        _obs_active_logged = True
+                    return arr
             image = ImageLocator.screenshot(region=region)
             if image is None:
                 return None
@@ -275,9 +301,31 @@ class ImageLocator:
     def _match(bgr_array, template, confidence: float):
         """All match top-left points (x, y) in monitor-relative coordinates
         for one template against one already-captured screenshot array."""
+        if (
+            template.shape[0] > bgr_array.shape[0]
+            or template.shape[1] > bgr_array.shape[1]
+        ):
+            return []
         res = cv2.matchTemplate(bgr_array, template, cv2.TM_CCOEFF_NORMED)
         loc = np.where(res >= confidence)
         return list(zip(loc[1], loc[0]))
+
+    @staticmethod
+    def _match_best(bgr_array, template, confidence: float):
+        """Best match top-left point or None. get_pos only ever uses
+        the first point; minMaxLoc avoids materializing every
+        above-threshold point of a full-monitor result map (the old
+        np.where + zip over ~1M cells, per call)."""
+        if (
+            template.shape[0] > bgr_array.shape[0]
+            or template.shape[1] > bgr_array.shape[1]
+        ):
+            return None
+        res = cv2.matchTemplate(bgr_array, template, cv2.TM_CCOEFF_NORMED)
+        _min_val, max_val, _min_loc, max_loc = cv2.minMaxLoc(res)
+        if max_val >= confidence:
+            return max_loc
+        return None
 
     @staticmethod
     def get_pos(
@@ -295,12 +343,12 @@ class ImageLocator:
         template = _load_template(image, grayscale)
         if template is None:
             return None
-        points = ImageLocator._match(screenshot, template, confidence)
-        if points:
+        point = ImageLocator._match_best(screenshot, template, confidence)
+        if point:
             # Match coordinates are relative to the captured monitor
             # region; convert them to virtual screen coordinates.
-            left = points[0][0] + Config.getMonitorX()
-            top = points[0][1] + Config.getMonitorY()
+            left = point[0] + Config.getMonitorX()
+            top = point[1] + Config.getMonitorY()
             right = left + template.shape[1]
             bottom = top + template.shape[0]
             return Box(left, top, right, bottom)
@@ -344,18 +392,21 @@ class ImageLocator:
             crop = ImageLocator.screenshot_region_rgb(region)
             if crop is None:
                 return None
-            bgr = cv2.cvtColor(crop, cv2.COLOR_RGB2BGR)
             if grayscale:
-                bgr = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+                # One conversion straight to gray (walk's map
+                # checks run this several times per tick).
+                bgr = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
+            else:
+                bgr = cv2.cvtColor(crop, cv2.COLOR_RGB2BGR)
             template = _load_template(image, grayscale)
             if template is None:
                 return None
-            points = ImageLocator._match(bgr, template, confidence)
-            if not points:
+            point = ImageLocator._match_best(bgr, template, confidence)
+            if not point:
                 return None
             return Box(
-                int(region.left) + points[0][0],
-                int(region.top) + points[0][1],
+                int(region.left) + point[0],
+                int(region.top) + point[1],
                 template.shape[1],
                 template.shape[0],
             )

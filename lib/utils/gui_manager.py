@@ -1045,6 +1045,7 @@ class GUIManager:
         if crash_path:
             Console.log(f"Crash log: {crash_path}")
         resources.set_auto_pause_callback(self._auto_pause)
+        resources.set_is_paused_provider(Status.is_paused)
         self.rootWindow.after(2000, self._resources_tick)
         self.rootWindow.mainloop()
 
