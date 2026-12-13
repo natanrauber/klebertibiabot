@@ -1019,6 +1019,12 @@ class GUIManager:
             HWND, 34, byref(c_int(0x00312C8D)), sizeof(c_int)
         )
 
+    def _auto_pause(self):
+        # Same state as pressing Pause; only when actually running
+        # so a spike while already paused changes nothing.
+        if not Status.is_paused():
+            self.pause()
+
     def _resources_tick(self):
         # GUI timer, independent of RUNNING/PAUSED: the monitor
         # used to be called only from the main-loop tick, so a
@@ -1038,6 +1044,7 @@ class GUIManager:
         self.apply_window_layout()
         if crash_path:
             Console.log(f"Crash log: {crash_path}")
+        resources.set_auto_pause_callback(self._auto_pause)
         self.rootWindow.after(2000, self._resources_tick)
         self.rootWindow.mainloop()
 

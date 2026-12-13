@@ -26,6 +26,25 @@ from lib.utils.console import Console
 LOG_INTERVAL_SECONDS = 30.0
 GROWTH_WARN_BYTES = 200 * 1024 * 1024
 
+# --- Auto-pause on resource spike (tune here) ---
+# RSS spike: current reading exceeds the average of the previous
+# SPIKE_HISTORY_READINGS readings by SPIKE_RSS_RATIO, with at
+# least SPIKE_MIN_DELTA_BYTES absolute growth (noise guard at
+# small sizes). CPU alone pauses only when sustained at/above
+# SPIKE_CPU_PERCENT for SPIKE_CPU_READINGS consecutive readings
+# (a single 30s CPU burst is normal during template matching).
+# After auto-pausing, the detector disarms until readings
+# normalize (RSS back within SPIKE_REARM_RATIO of the average)
+# or SPIKE_COOLDOWN_SECONDS pass, so resuming manually is never
+# fought by an immediate re-pause.
+SPIKE_HISTORY_READINGS = 5
+SPIKE_RSS_RATIO = 1.50
+SPIKE_MIN_DELTA_BYTES = 100 * 1024 * 1024
+SPIKE_CPU_PERCENT = 90.0
+SPIKE_CPU_READINGS = 3
+SPIKE_REARM_RATIO = 1.20
+SPIKE_COOLDOWN_SECONDS = 600.0
+
 _baseline_rss: int | None = None
 _last_log_at: float | None = None
 _last_cpu_seconds: float | None = None
@@ -33,6 +52,69 @@ _last_cpu_wall: float | None = None
 _last_error: str | None = None
 _error_logged = False
 _ticks = 0
+_rss_history: list[int] = []
+_cpu_high_streak = 0
+_spike_armed = True
+_spike_paused_at: float | None = None
+_auto_pause_callback = None
+
+
+def set_auto_pause_callback(callback) -> None:
+    """GUI registers its pause() here; called once per spike
+    episode, on the GUI timer thread, so Resume works normally."""
+    global _auto_pause_callback
+    _auto_pause_callback = callback
+
+
+def _check_spike(now, rss, cpu_percent):
+    """Returns a SPIKE log line when auto-pause should fire."""
+    global _cpu_high_streak, _spike_armed, _spike_paused_at
+    history = _rss_history[-SPIKE_HISTORY_READINGS:]
+    avg = sum(history) / len(history) if history else None
+    # Re-arm once readings normalize or cooldown expires.
+    if not _spike_armed:
+        normalized = avg is not None and rss <= avg * SPIKE_REARM_RATIO
+        cooled = (
+            _spike_paused_at is not None
+            and now - _spike_paused_at >= SPIKE_COOLDOWN_SECONDS
+        )
+        if normalized or cooled:
+            _spike_armed = True
+    if cpu_percent is not None and cpu_percent >= SPIKE_CPU_PERCENT:
+        _cpu_high_streak += 1
+    else:
+        _cpu_high_streak = 0
+    line = None
+    if _spike_armed and avg is not None and len(history) >= 3:
+        if (
+            rss >= avg * SPIKE_RSS_RATIO
+            and rss - avg >= SPIKE_MIN_DELTA_BYTES
+        ):
+            pct = (rss / avg - 1) * 100
+            line = (
+                f"Resources: SPIKE RSS {rss / 1048576:.0f} MB vs "
+                f"avg {avg / 1048576:.0f} MB (+{pct:.0f}%) "
+                "— auto-paused"
+            )
+    if line is None and _spike_armed and (
+        _cpu_high_streak >= SPIKE_CPU_READINGS
+    ):
+        line = (
+            f"Resources: SPIKE CPU {cpu_percent:.0f}% sustained "
+            f"{_cpu_high_streak} readings — auto-paused"
+        )
+    _rss_history.append(rss)
+    del _rss_history[:-20]
+    if line is not None:
+        _spike_armed = False
+        _spike_paused_at = now
+        Console.log(line)
+        if _auto_pause_callback is not None:
+            try:
+                _auto_pause_callback()
+            except Exception:  # noqa: BLE001 - never break monitor
+                pass
+    return line
 _last_tick_count = 0
 _last_tick_wall: float | None = None
 
@@ -271,4 +353,5 @@ def maybe_log(now=None, rss=None, cpu=None, force=False):
         tick_rate=tick_rate,
     )
     Console.log(line)
+    _check_spike(now, rss, cpu_percent)
     return line
