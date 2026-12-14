@@ -9,6 +9,7 @@ from lib.utils.dir import Dir
 from lib.utils.image_locator import ImageLocator
 from lib.utils.interface import GameUI
 from lib.utils.keyboard import Keyboard
+from lib.utils.session import session_paused
 from lib.utils.status import Status
 
 def _low_health_list() -> list[str]:
@@ -32,6 +33,11 @@ class Healer(threading.Thread):
         healing = True
         Console.log("Healer started...")
         while not Status.is_paused() and Config.getHeal():
+            # Logged out: no health bar to read, no heal key on
+            # the login screen. Main loop probes for re-login.
+            if session_paused():
+                time.sleep(0.5)
+                continue
             if self.isWounded():
                 Console.log("Healing...")
                 Keyboard.press(HEAL_KEY)

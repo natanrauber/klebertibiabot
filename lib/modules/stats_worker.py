@@ -7,6 +7,7 @@ from lib.modules.haste import Haste
 from lib.modules.ring import Ring
 from lib.modules.utura import Utura
 from lib.utils.console import Console
+from lib.utils.session import session_paused
 from lib.utils.status import Status
 
 _active = False
@@ -21,6 +22,11 @@ class StatsWorker(threading.Thread):
         _active = True
         Console.log("Stats worker started...")
         while not Status.is_paused() and Config.anyStat():
+            # Logged out: no food/ring/utura/haste keys on the
+            # login screen, no status template scans.
+            if session_paused():
+                time.sleep(0.5)
+                continue
             if Config.getEat() and Food.status() is False:
                 Food.use()
                 Console.log("Eating food...")

@@ -10,6 +10,7 @@ from lib.utils.dir import Dir
 from lib.utils.image_locator import ImageLocator
 from lib.utils.interface import GameUI
 from lib.utils.mouse import Mouse
+from lib.utils.session import session_paused
 from lib.utils.status import Status
 
 # Detection latency vs CPU balance. The old loop rescanned
@@ -240,6 +241,11 @@ def dropBlackList(_id: Optional[int] = None):
     _last_forced = 0.0
     try:
         while not Status.is_paused() and (Config.getEat() or Config.getDrop()):
+            # Logged out: container windows are gone; do not
+            # scan/drop against the login screen.
+            if session_paused():
+                _sleep_interruptible(0.5)
+                continue
             _force = (
                 time.monotonic() - _last_forced >= CLEANER_SCAN_INTERVAL_SECONDS
             )

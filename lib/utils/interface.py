@@ -76,6 +76,14 @@ ring_slot: Box = Box(0, 0, 0, 0)
 
 
 class GameUI:
+    @staticmethod
+    def session_anchor_templates() -> list[str]:
+        """In-game interface anchors for logout detection
+        (lib/utils/session.py): any one visible means the
+        character is in game; all missing on a working capture
+        means logged out / character select / loading."""
+        return [_battle_window_header(), _map_controls(), _local_chat()]
+
     # battle
     @staticmethod
     def getBattleWindow() -> Box:

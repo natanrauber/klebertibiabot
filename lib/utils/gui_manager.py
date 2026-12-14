@@ -25,6 +25,7 @@ from lib.utils.dir import Dir
 from lib.utils.folder_manager import FolderManager
 from lib.utils.image_locator import ImageLocator
 from lib.utils.interface import GameUI
+from lib.utils.session import reset_session_state
 from lib.utils.status import Status
 from lib.utils.ui_layout import Rect, expand_client_to_window, free_strip
 from lib.utils.window_manager import WindowManager
@@ -401,6 +402,7 @@ class GUIManager:
     def reload(self):
         self.rootWindow.focus()
         Console.log("Reloading...")
+        reset_session_state()
         FolderManager.clear_folder(Dir.SESSION)
         Config.logScreenInfo()
         # A failed locate logs the error and returns False; the bot stays

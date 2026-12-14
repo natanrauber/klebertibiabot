@@ -7,6 +7,7 @@ from lib.modules.attack import (
     hasTarget,
     isAttackEnabled,
     isAttacking,
+    setupAttack,
 )
 from lib.modules.clean import Cleaner, cleanerAmount
 from lib.modules.heal import Healer
@@ -23,10 +24,39 @@ from lib.modules.walk import walk, walkOnCooldown
 from lib.utils import resources
 from lib.utils.console import Console
 from lib.utils.image_locator import ImageLocator
+from lib.utils.interface import GameUI
+from lib.utils.session import (
+    consume_resume_refresh,
+    session_paused,
+    session_ready,
+)
 from lib.utils.status import Status
 from lib.utils.window_manager import WindowManager
 
 _last_hold_log_at = 0.0
+
+def _refresh_interface_after_relogin() -> None:
+    """Best-effort re-locate of interface boxes after a sustained
+    disconnect: the layout may have moved while logged out, and
+    the cached battle/map/health boxes would point at stale
+    coordinates. Failures only log (the locate functions keep
+    the old box); they never disable a module mid-session."""
+    Console.log("Session: re-locating interface after re-login...")
+    if Config.getAttack():
+        setupAttack()
+    if Config.getHeal():
+        GameUI.locateHealthBar()
+    if Config.getWalk():
+        GameUI.locateMap()
+    if Config.getLoot() or Config.getDrop():
+        GameUI.locateGameWindow()
+    if Config.getEat() or Config.getDrop():
+        GameUI.locateDropContainer()
+    if Config.anyStat():
+        GameUI.locateStatsWindow()
+    if Config.getRing():
+        GameUI.locateRingSlot()
+
 
 
 def executeAction() -> None:
@@ -35,7 +65,11 @@ def executeAction() -> None:
     # state -- gating it on this loop is why it stayed silent).
     resources.note_tick()
     resources.set_current_action('checks')
-    if not WindowManager.isActive("Tibia"):
+    # While disconnected/logged out, do not keep activating the
+    # Tibia window: that steals focus from the login screen the
+    # user is typing on. The session gate below probes cheaply
+    # and resumes on its own once logged back in.
+    if not session_paused() and not WindowManager.isActive("Tibia"):
         WindowManager.activate("Tibia -")
     # Projector window only exists in the Tibia.com screen-capture
     # workflow; OBS Virtual Camera mode has no projector to raise.
@@ -62,6 +96,20 @@ def executeAction() -> None:
         resources.set_current_action('waiting for OBS')
         time.sleep(0.25)
         return
+
+    # Capture works but the game interface is gone: connection
+    # dropped / character logged out. Pause everything (walk,
+    # attack, loot, and -- via session_paused() -- the healer,
+    # stats and cleaner threads) instead of clicking/keys on
+    # the login screen and template-matching a missing map
+    # until the CPU saturates. Probing is throttled inside
+    # session_ready(); resume is automatic on login.
+    if not session_ready():
+        resources.set_current_action('disconnected - waiting for login')
+        time.sleep(0.25)
+        return
+    if consume_resume_refresh():
+        _refresh_interface_after_relogin()
 
     if Config.getHeal() is True and Healer.active() is False:
         healer = Healer()
