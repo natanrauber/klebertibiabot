@@ -227,13 +227,25 @@ def _run_play(args, environment):
         ("locateGameWindow", GameUI.locateGameWindow),
         ("locateBattleWindow", GameUI.locateBattleWindow),
         ("locateStatsWindow", GameUI.locateStatsWindow),
-        ("locateRingSlot", GameUI.locateRingSlot),
         ("locateMap", GameUI.locateMap),
     ):
         if not fn():
             print(f"setup failed: {name} did not match — is the client open "
                   f"and logged in on {environment['server']}?")
             return 2
+    # The ring slot is not required here: play mode never enables the
+    # Ring module, and Tibia.com has no empty_ring_slot.png template
+    # (only Pagodera does), so requiring locateRingSlot aborted every
+    # Tibia.com --play run before it started. Locate it when the
+    # template exists, but only warn if it does not match.
+    ring_template = f"{Dir.INTERFACE}/empty_ring_slot.png"
+    if os.path.exists(ring_template):
+        if not GameUI.locateRingSlot():
+            print("note: locateRingSlot did not match; continuing "
+                  "(ring is not used in play mode)")
+    else:
+        print(f"note: no ring template for {environment['server']} "
+              f"({ring_template}); skipping locateRingSlot")
     if not setupAttack():
         print("setup failed: setupAttack did not find the battle window — "
               f"is the client open and logged in on {environment['server']}?")
