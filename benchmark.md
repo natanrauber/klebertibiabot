@@ -31,20 +31,20 @@ sum of the six `locate*` means, plus how many setup cycles fit in one second.
 ## How to run it
 
 The easiest way is `benchmark.ps1`. It mirrors `run1.ps1`: it clones the
-benchmark branch to a temporary folder, installs dependencies, runs the
+master branch to a temporary folder, installs dependencies, runs the
 benchmark and deletes the temporary folder afterwards. No local clone needed.
 The Tibia client must be open and logged in on the selected server first.
 
 Tibia.com (default, 10 iterations, monitor 0):
 
 ```powershell
-(irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/feature/benchmark-play-mode/benchmark.ps1) | iex
+(irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/master/benchmark.ps1) | iex
 ```
 
 Pagodera:
 
 ```powershell
-(irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/feature/benchmark-play-mode/benchmark.ps1) -replace '"Tibia.com"','"Pagodera"' | iex
+(irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/master/benchmark.ps1) -replace '"Tibia.com"','"Pagodera"' | iex
 ```
 
 Or save `benchmark.ps1`, edit the settings at the top of the script
@@ -100,7 +100,7 @@ because `-replace` treats `$` as a regex anchor and would never match
 `$Play = $false`:
 
 ```powershell
-(irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/feature/benchmark-play-mode/benchmark.ps1).Replace('"Tibia.com"','"Pagodera"').Replace('$Play = $false','$Play = $true') | iex
+(irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/master/benchmark.ps1).Replace('"Tibia.com"','"Pagodera"').Replace('$Play = $false','$Play = $true') | iex
 ```
 
 From a local clone:
@@ -162,7 +162,3 @@ no client at all gave 1704.7 ms.
   `images/pagodera/interface/`), so `locateRingSlot()` can never match on
   Tibia.com and is skipped there. The Ring module needs that template on
   Tibia.com.
-- After this PR merges, the branch in the one-liners above becomes `master`
-  (and `benchmark.ps1`'s default `$BranchOrTag` should move to `master` too).
-  The old `feature/performance-benchmark` branch still exists, so its
-  one-liners keep working until it is deleted.
