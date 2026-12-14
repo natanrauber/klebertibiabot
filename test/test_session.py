@@ -44,6 +44,7 @@ _stub("lib.utils.console",
       Console=types.SimpleNamespace(log=_logs.append))
 _stub("lib.utils.image_locator", ImageLocator=_FakeLocator)
 _stub("lib.utils.interface", GameUI=types.SimpleNamespace(
+    connection_lost_template=lambda: "connection_lost.png",
     session_anchor_templates=lambda: ["battle.png", "map.png",
                                        "chat.png"]))
 
@@ -135,3 +136,47 @@ def test_default_probe_anchors():
     _shot["value"] = None
     assert session.session_ready(now=0.0) is False
     assert session.session_paused() is False
+
+
+def test_connection_lost_dialog_pauses_immediately():
+    assert session.session_ready(now=0.0, probe=lambda: True) is True
+    # Dialog sighting is a definitive disconnect: pause on the
+    # first probe, no missing-threshold wait, log once.
+    assert session.session_ready(
+        now=3.0, probe=lambda: "connection_lost") is False
+    assert session.session_paused() is True
+    assert any("'Connection lost' dialog detected" in m
+               and "not clicking Ok" in m for m in _logs)
+    # Re-probe throttled to the disconnected interval.
+    calls = []
+    assert session.session_ready(
+        now=5.0, probe=lambda: calls.append(1) or True) is False
+    assert calls == []
+    # Still showing at the deadline: stays paused, no repeat log.
+    assert session.session_ready(
+        now=8.0, probe=lambda: "connection_lost") is False
+    assert sum("dialog detected" in m for m in _logs) == 1
+
+
+def test_connection_lost_resume_and_dialog_gone_logged_out():
+    assert session.session_ready(
+        now=0.0, probe=lambda: "connection_lost") is False
+    # User clicked Ok, now on the login screen (no anchors):
+    # still disconnected, not a fresh suspect countdown.
+    assert session.session_ready(now=5.0, probe=lambda: False) is False
+    assert session.session_paused() is True
+    assert any("dialog gone but" in m for m in _logs)
+    # Logged back in: resume + one interface refresh.
+    assert session.session_ready(now=10.0, probe=lambda: True) is True
+    assert session.session_paused() is False
+    assert session.consume_resume_refresh() is True
+    assert session.consume_resume_refresh() is False
+
+
+def test_default_probe_dialog_overrides_anchors():
+    # The dialog overlays the frozen game screen: anchors still
+    # match behind it, so the dialog must win.
+    _found["templates"] = {"connection_lost.png", "map.png"}
+    assert session.session_ready(now=0.0) is False
+    assert session.session_paused() is True
+    assert any("dialog detected" in m for m in _logs)

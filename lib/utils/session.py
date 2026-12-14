@@ -18,6 +18,13 @@ This module distinguishes that from an OBS capture outage:
   loading). Actions pause on the first all-missing probe;
   after MISSING_THRESHOLD consecutive misses it is declared
   disconnected and logged once.
+- the modal "Connection lost" dialog is visible -> the
+  connection dropped even though the frozen game screen (and
+  its anchors) may still match behind the dialog. Checked
+  before the anchors, pauses immediately, declared
+  disconnected on the first sighting. Detection only: the
+  bot never clicks the dialog's Ok button; the user dismisses
+  it and logs back in, then anchors returning resumes.
 - while paused, one cheap probe (one screenshot, anchors
   matched against the shared frame, early exit on first hit)
   every DISCONNECTED_PROBE_SECONDS; any anchor returning
@@ -39,7 +46,7 @@ DISCONNECTED_PROBE_SECONDS = 5.0
 MISSING_THRESHOLD = 3
 
 _lock = threading.Lock()
-_state = "unknown"  # unknown | ready | suspect | disconnected
+_state = "unknown"  # unknown | ready | suspect | disconnected | connection_lost
 _missing = 0
 _next_probe_at = 0.0
 _resume_refresh_pending = False
@@ -47,11 +54,19 @@ _resume_refresh_pending = False
 
 def _probe_interface():
     """True: an in-game anchor is visible. False: capture works
-    but no anchor is (logged out). None: no capture at all
-    (OBS outage -- not a logout, never counted as one)."""
+    but no anchor is (logged out). "connection_lost": the modal
+    Connection lost dialog is visible (checked first -- it
+    overlays the frozen game screen, so anchors can still
+    match behind it). None: no capture at all (OBS outage --
+    not a logout, never counted as one). One screenshot shared
+    by every template match."""
     shot = ImageLocator.screenshot_bgr()
     if shot is None:
         return None
+    if ImageLocator.get_pos(
+        GameUI.connection_lost_template(), screenshot=shot
+    ) is not None:
+        return "connection_lost"
     for template in GameUI.session_anchor_templates():
         if ImageLocator.get_pos(template, screenshot=shot) is not None:
             return True
@@ -75,8 +90,23 @@ def session_ready(now=None, probe=None) -> bool:
             # that pause/retry; do not count it as a logout.
             _next_probe_at = now + DISCONNECTED_PROBE_SECONDS
             return False
+        if result == "connection_lost":
+            # Definitive disconnect, no threshold: pause now.
+            # Never click Ok -- the user dismisses the dialog
+            # and logs back in; anchors returning resumes.
+            if _state != "connection_lost":
+                Console.log(
+                    "Session: 'Connection lost' dialog detected "
+                    "-- disconnected. Pausing walk/attack/loot/"
+                    "heal/stats; not clicking Ok. Checking for "
+                    f"login every {DISCONNECTED_PROBE_SECONDS:.0f}s."
+                )
+            _state = "connection_lost"
+            _missing = MISSING_THRESHOLD
+            _next_probe_at = now + DISCONNECTED_PROBE_SECONDS
+            return False
         if result:
-            if _state == "disconnected":
+            if _state in ("disconnected", "connection_lost"):
                 Console.log(
                     "Session: interface back -- logged in again, "
                     "resuming actions."
@@ -90,7 +120,16 @@ def session_ready(now=None, probe=None) -> bool:
             return True
         _missing += 1
         if _missing >= MISSING_THRESHOLD:
-            if _state != "disconnected":
+            if _state == "connection_lost":
+                # Dialog dismissed but no interface yet (login
+                # screen): still disconnected, keep waiting.
+                Console.log(
+                    "Session: 'Connection lost' dialog gone but "
+                    "game interface not back -- still logged out. "
+                    f"Checking for login every "
+                    f"{DISCONNECTED_PROBE_SECONDS:.0f}s."
+                )
+            elif _state != "disconnected":
                 Console.log(
                     "Session: game interface not found "
                     f"({_missing} checks) -- disconnected / logged "
@@ -116,7 +155,7 @@ def session_paused() -> bool:
     interface is missing/disconnected. Never probes -- the main
     loop owns probing; threads just wait."""
     with _lock:
-        return _state in ("suspect", "disconnected")
+        return _state in ("suspect", "disconnected", "connection_lost")
 
 
 def consume_resume_refresh() -> bool:
