@@ -4,7 +4,12 @@ import time
 from pyscreeze import Box
 
 from lib.config import ATTACK_KEY, STOP_ALL_ACTIONS_KEY, Config
-from lib.modules.loot import note_kill, setHasLoot, signature_kill
+from lib.modules.loot import (
+    note_kill,
+    recently_attacking,
+    setHasLoot,
+    signature_kill,
+)
 from lib.utils.console import Console
 from lib.utils.image_locator import ImageLocator
 from lib.utils.interface import GameUI
@@ -64,7 +69,7 @@ ATTACK_TIMEOUT_SECONDS = 20
 #    period after issuing is NOT shortened by this: an outline that
 #    has not rendered yet is still protected for the full grace.
 ATTACK_OUTLINE_ABSENT_SECONDS = 0.8
-_BAR_JUMP_PIXELS = 25
+_BAR_JUMP_PIXELS = 8  # keep in sync with loot.BAR_JUMP_PIXELS
 _outline_absent_since: float | None = None
 # Per-kill loot death signals (2026-12-13): the client auto-attacks
 # the next creature when the current one dies, so isAttacking never
@@ -81,6 +86,8 @@ _prev_bar_present: bool | None = None
 _prev_bar_length: int | None = None
 _prev_bar_color_rank: int | None = None
 _prev_row_lengths: list | None = None
+_last_loot_diag_at: float = 0.0
+_last_loot_diag_sig: tuple | None = None
 
 # Width of the battle strip captured per tick. hasTarget samples the HP
 # bar at battle.left + 26 (Pagodera) / +28..+32 (Tibia.com) and
@@ -413,6 +420,7 @@ def hasTarget(frame=None, frame_origin=(0, 0)):
     _attack_was_active = (
         _last_outline_seen_at is not None
         or _attack_start_time is not None
+        or recently_attacking()
     )
     if not _hasTarget:
         if _prev_bar_present and _attack_was_active:
@@ -476,6 +484,24 @@ def hasTarget(frame=None, frame_origin=(0, 0)):
         _reason = signature_kill(_prev_row_lengths, _row_lengths)
         if _reason:
             note_kill(_reason, was_attacking_hint=True)
+        elif (
+            _prev_row_lengths is not None
+            and _row_lengths is not None
+            and _prev_row_lengths != _row_lengths
+        ):
+            # Calibration diagnostics (copy-logs button): show the
+            # exact bar lengths around a kill that produced no
+            # signal, at most once/sec and only on change.
+            global _last_loot_diag_at, _last_loot_diag_sig
+            _sig = (tuple(_prev_row_lengths), tuple(_row_lengths))
+            _now = time.monotonic()
+            if _sig != _last_loot_diag_sig and _now - _last_loot_diag_at >= 1.0:
+                _last_loot_diag_sig = _sig
+                _last_loot_diag_at = _now
+                Console.log(
+                    f"Loot diag: battle bars {_prev_row_lengths} -> "
+                    f"{_row_lengths}, no kill signal"
+                )
     if _row_lengths is not None:
         _prev_row_lengths = _row_lengths
     _prev_bar_present = True

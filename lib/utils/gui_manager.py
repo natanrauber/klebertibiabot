@@ -305,9 +305,24 @@ class GUIManager:
             self.selectContainer,
         )
 
-        # console
+        # console, with small utility buttons above it: copy the
+        # internal terminal logs, open the session folder (setup()
+        # no longer opens it on startup).
         self.console_separator = ttk.Frame(
             self.frame, height=10, width=10, style="Custom.TFrame"
+        )
+        self.console_buttons_frame = ttk.Frame(
+            self.frame, style="Custom.TFrame"
+        )
+        self.button_copy_logs = ttk.Button(
+            self.console_buttons_frame,
+            text="Copy logs",
+            command=self.copy_logs,
+        )
+        self.button_session_folder = ttk.Button(
+            self.console_buttons_frame,
+            text="Session folder",
+            command=self.open_session_folder,
         )
         self.console = Console(self.frame)
 
@@ -318,6 +333,19 @@ class GUIManager:
             next_6am += dt.timedelta(days=1)
         time_to_wait = (next_6am - now).total_seconds() * 1000
         self.rootWindow.after(int(time_to_wait), self.close)
+
+    def copy_logs(self):
+        text = self.console.get_text()
+        self.rootWindow.clipboard_clear()
+        self.rootWindow.clipboard_append(text)
+        self.rootWindow.update()  # keep clipboard after focus change
+        Console.log(f"Logs copied to clipboard ({len(text)} chars)")
+
+    def open_session_folder(self):
+        import os
+
+        os.makedirs(Dir.SESSION, exist_ok=True)
+        FolderManager.open_folder(Dir.SESSION)
 
     def close(self):
         if getattr(self, "_pause_hotkey", None) is not None:
@@ -1052,6 +1080,10 @@ class GUIManager:
         # console fills all remaining height (log cap + thread-safe
         # queue live in Console itself)
         self.console_separator.pack()
+        grid_row(
+            self.console_buttons_frame,
+            [self.button_copy_logs, self.button_session_folder],
+        )
         self.console.pack(fill=tk.BOTH, expand=True)
 
         HWND = windll.user32.GetParent(self.rootWindow.winfo_id())

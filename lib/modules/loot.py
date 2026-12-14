@@ -52,12 +52,21 @@ _hasLoot: bool = False
 # attacking can false-positive -- harmless Alt+Q, min interval
 # applies.
 LOOT_MIN_INTERVAL_SECONDS = 0.8
+# Corpse/quick-loot timing: Alt+Q in the same tick as the death
+# signal can race the corpse becoming lootable (and the OBS frame
+# is already ~1/15s old), so wait briefly, then press twice.
+LOOT_KILL_DELAY_SECONDS = 0.35
+RECENT_ATTACK_SECONDS = 5.0
 _was_attacking: bool = False
 _kill_loot_pending: bool = False
+_kill_pending_since: float | None = None
 _last_loot_at: float | None = None
+_last_attacking_at: float | None = None
 
 
-def note_kill(reason: str, was_attacking_hint: bool = False) -> bool:
+def note_kill(
+    reason: str, was_attacking_hint: bool = False, now: float | None = None
+) -> bool:
     """Arm one kill loot from a death signal in attack.py (bar
     jump, bar gone, row count drop, outline moved). Only arms when
     we were actually attacking -- a creature leaving the battle
@@ -65,12 +74,14 @@ def note_kill(reason: str, was_attacking_hint: bool = False) -> bool:
     signals detected before note_attack_state() ran this tick (or
     right after a loot reset _was_attacking) while attack.py still
     knows an attack was active. Returns True when pending."""
-    global _kill_loot_pending
+    global _kill_loot_pending, _kill_pending_since
     if not Config.getLoot():
         return _kill_loot_pending
-    if not (_was_attacking or was_attacking_hint):
+    if not (_was_attacking or was_attacking_hint or recently_attacking(now=now)):
+        Console.log(f"Kill signal ignored, not attacking ({reason})")
         return _kill_loot_pending
     if not _kill_loot_pending:
+        _kill_pending_since = time.monotonic() if now is None else now
         Console.log(f"Kill detected ({reason}), loot pending")
     _kill_loot_pending = True
     setHasLoot(True)
@@ -82,16 +93,39 @@ def note_attack_state(attacking: bool, now: float | None = None) -> bool:
     kill loot is pending. Fallback kill signal only: under client
     auto-retarget isAttacking stays True across kills and this
     transition never fires -- note_kill() is the primary path."""
-    global _was_attacking, _kill_loot_pending
+    global _was_attacking, _kill_loot_pending, _last_attacking_at
     if attacking:
         _was_attacking = True
+        _last_attacking_at = time.monotonic() if now is None else now
     elif _was_attacking:
         _was_attacking = False
         note_kill("no longer attacking", was_attacking_hint=True)
     return _kill_loot_pending
 
 
-BAR_JUMP_PIXELS = 25
+def recently_attacking(now: float | None = None) -> bool:
+    """Attack was active within RECENT_ATTACK_SECONDS.
+
+    Kill signals in hasTarget() can arrive after attack timing was
+    cleared by an earlier retarget/loot and before note_attack_state()
+    runs again; gating only on the instantaneous flags dropped
+    those kills (per-kill loot worked only sometimes)."""
+    if _was_attacking:
+        return True
+    if _last_attacking_at is None:
+        return False
+    if now is None:
+        now = time.monotonic()
+    return now - _last_attacking_at <= RECENT_ATTACK_SECONDS
+
+
+# 25px was ~18% of a full bar: a replacement creature damaged to
+# within 24px of the dead one (common in a pack taking area/strike
+# damage) produced no signal. HP bars do not grow while a creature
+# lives (no mob healing in these hunts), so 8px is safely above
+# 1-2px sampling/frame jitter and catches similar-HP replacements.
+# False positives cost one harmless Alt+Q, rate-limited below.
+BAR_JUMP_PIXELS = 8
 
 
 def signature_kill(prev_lengths, lengths) -> str | None:
@@ -126,10 +160,15 @@ def loot_due(now: float | None = None) -> bool:
     hasLoot path (no kill pending) is always due."""
     if not _kill_loot_pending:
         return True
-    if _last_loot_at is None:
-        return True
     if now is None:
         now = time.monotonic()
+    if (
+        _kill_pending_since is not None
+        and now - _kill_pending_since < LOOT_KILL_DELAY_SECONDS
+    ):
+        return False
+    if _last_loot_at is None:
+        return True
     return now - _last_loot_at >= LOOT_MIN_INTERVAL_SECONDS
 
 
@@ -145,21 +184,26 @@ def setHasLoot(value: bool):
 
 
 def loot(reason: str = "kill") -> None:
-    global _kill_loot_pending, _was_attacking, _last_loot_at
+    global _kill_loot_pending, _kill_pending_since, _was_attacking, _last_loot_at
     if Mouse.is_locked():
         time.sleep(0.1)
         return loot(reason)
     _kill_loot_pending = False
+    _kill_pending_since = None
     _was_attacking = False
     _last_loot_at = time.monotonic()
     if not Config.getOTServer():
         # Tibia.com: Alt+Q quick-loots every corpse around the character;
         # no need to Alt+click each of the 9 SQMs.
-        Console.log(f"Loot: Alt+Q ({reason})")
+        Console.log(f"Loot: Alt+Q x2 ({reason})")
         Mouse.lock(True)
         time.sleep(0.1)
         Keyboard.hold(Key.alt)
+        time.sleep(0.05)
         Keyboard.press(LOOT_ALT_KEY)
+        time.sleep(0.2)
+        Keyboard.press(LOOT_ALT_KEY)
+        time.sleep(0.05)
         Keyboard.release(Key.alt)
         Mouse.lock(False)
         setHasLoot(False)

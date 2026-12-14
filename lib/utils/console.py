@@ -58,6 +58,23 @@ class Console(ttk.Frame):
         except Exception:  # noqa: BLE001 - logging must never crash
             pass
 
+    def get_text(self) -> str:
+        """All log text currently shown, for the copy-logs button.
+        Drains the pending queue first so the copy is complete."""
+        try:
+            chunks = []
+            while True:
+                try:
+                    chunks.append(self._queue.get_nowait())
+                except queue.Empty:
+                    break
+            if chunks:
+                self.text.insert("end", "".join(chunks))
+                self._trim()
+            return self.text.get("1.0", "end-1c")
+        except Exception:  # noqa: BLE001 - never crash on copy
+            return ""
+
     def flush(self):
         """
         Does nothing.

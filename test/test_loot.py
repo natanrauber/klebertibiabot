@@ -67,8 +67,10 @@ sys.modules.pop("lib.modules.loot", None)
 
 def setup_function():
     loot_mod._kill_loot_pending = False
+    loot_mod._kill_pending_since = None
     loot_mod._was_attacking = False
     loot_mod._last_loot_at = None
+    loot_mod._last_attacking_at = None
     loot_mod._hasLoot = False
 
 
@@ -76,7 +78,20 @@ def test_kill_arms_pending_while_still_attacking():
     note_attack_state(True)
     assert note_kill("row 0 HP bar jumped 10->140px") is True
     assert kill_loot_pending() is True
-    assert loot_due() is True
+    # Corpse delay: not due in the same tick, due after it.
+    since = loot_mod._kill_pending_since
+    assert loot_due(now=since + 0.1) is False
+    assert loot_due(now=since + loot_mod.LOOT_KILL_DELAY_SECONDS + 0.01) is True
+
+
+def test_kill_arms_when_attack_recently_active():
+    # Attack timing cleared by retarget/loot, signal arrives before
+    # note_attack_state runs again: recent attack still arms loot.
+    note_attack_state(True, now=100.0)
+    loot_mod._was_attacking = False
+    assert loot_mod.recently_attacking(now=104.0) is True
+    assert note_kill("battle rows 3->2", now=104.0) is True
+    assert kill_loot_pending() is True
 
 
 def test_signature_kill_row_count_drop():
@@ -98,3 +113,15 @@ def test_signature_kill_damage_only_is_not_a_kill():
     assert signature_kill([140], [138]) is None
     assert signature_kill(None, [140]) is None
     assert signature_kill([140], []) is None
+
+
+def test_signature_kill_similar_hp_replacement():
+    # Replacement within 24px of the dead mob: missed at the old
+    # 25px threshold, caught at 8px.
+    assert signature_kill([60, 140], [72, 138]) is not None
+    assert signature_kill([60], [68]) is not None
+
+
+def test_signature_kill_jitter_is_not_a_kill():
+    assert signature_kill([60, 140], [62, 141]) is None
+    assert signature_kill([60], [67]) is None
