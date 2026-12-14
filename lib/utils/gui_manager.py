@@ -118,31 +118,41 @@ class GUIManager:
             self.frame, height=10, width=10, style="Custom.TFrame"
         )
         self.checkbox_frame1 = ttk.Frame(self.frame, style="Custom.TFrame")
+        # Server/monitor and capture/camera are paired rows: the
+        # left pair (Server/Capture) takes 3/5 of the row width,
+        # the right pair (Monitor/Camera) 2/5 (see pair_row in
+        # configure_widgets). Each pair is its own group frame so
+        # the split is exact regardless of label/control sizes.
+        self.server_group = ttk.Frame(
+            self.checkbox_frame1, style="Custom.TFrame"
+        )
+        self.monitor_group = ttk.Frame(
+            self.checkbox_frame1, style="Custom.TFrame"
+        )
         # Label + value-only dropdowns: the old "Server: Tibia.com"
         # prefixed values, centered in half-width columns, clipped
         # on both sides at strip width. Handlers still strip the
-        # prefix, so value-only labels are compatible.
+        # prefix, so value-only labels are compatible. Fixed label
+        # width (8 chars = "Monitor:"/"Capture:") aligns the
+        # dropdowns vertically across the two paired rows.
         self.label_server = ttk.Label(
-            self.checkbox_frame1, text="Server:", style="Custom.TLabel"
+            self.server_group, text="Server:", width=8, style="Custom.TLabel"
         )
-        self.selected_server = tk.StringVar(self.checkbox_frame1)
+        self.selected_server = tk.StringVar(self.server_group)
         self.selected_server.set(Config.getServer())
         self.dropdown_server = self._dropdown(
-            self.checkbox_frame1,
+            self.server_group,
             self.selected_server,
             [v.removeprefix("Server: ") for v in Config.getServerList()],
             self.selectServer,
         )
-        self.server_monitor_separator = ttk.Frame(
-            self.checkbox_frame1, height=10, width=8, style="Custom.TFrame"
-        )
         self.label_monitor = ttk.Label(
-            self.checkbox_frame1, text="Monitor:", style="Custom.TLabel"
+            self.monitor_group, text="Monitor:", width=8, style="Custom.TLabel"
         )
-        self.selected_monitor = tk.StringVar(self.checkbox_frame1)
+        self.selected_monitor = tk.StringVar(self.monitor_group)
         self.selected_monitor.set(str(Config.getMonitor()))
         self.dropdown_monitor = self._dropdown(
-            self.checkbox_frame1,
+            self.monitor_group,
             self.selected_monitor,
             [
                 v.removeprefix("Monitor: ")
@@ -157,13 +167,19 @@ class GUIManager:
             self.frame, height=10, width=10, style="Custom.TFrame"
         )
         self.capture_frame = ttk.Frame(self.frame, style="Custom.TFrame")
-        self.label_capture = ttk.Label(
-            self.capture_frame, text="Capture:", style="Custom.TLabel"
+        self.capture_group = ttk.Frame(
+            self.capture_frame, style="Custom.TFrame"
         )
-        self.selected_capture = tk.StringVar(self.capture_frame)
+        self.camera_group = ttk.Frame(
+            self.capture_frame, style="Custom.TFrame"
+        )
+        self.label_capture = ttk.Label(
+            self.capture_group, text="Capture:", width=8, style="Custom.TLabel"
+        )
+        self.selected_capture = tk.StringVar(self.capture_group)
         self.selected_capture.set(Config.getCaptureSourceLabel())
         self.dropdown_capture = self._dropdown(
-            self.capture_frame,
+            self.capture_group,
             self.selected_capture,
             [
                 v.removeprefix("Capture: ")
@@ -171,16 +187,15 @@ class GUIManager:
             ],
             self.selectCapture,
         )
-        self.capture_camera_separator = ttk.Frame(
-            self.capture_frame, height=10, width=8, style="Custom.TFrame"
-        )
         self.obs_camera_label = ttk.Label(
-            self.capture_frame, text="Camera:", style="Custom.TLabel"
+            self.camera_group, text="Camera:", width=8, style="Custom.TLabel"
         )
-        self.obs_camera_var = tk.StringVar(self.capture_frame)
+        self.obs_camera_var = tk.StringVar(self.camera_group)
         self.obs_camera_var.set(str(Config.getObsCameraIndex()))
+        # width=2 like the dropdowns: the 2/5 group width, not the
+        # entry's requested size, decides how wide it renders.
         self.entry_obs_camera = ttk.Entry(
-            self.capture_frame, textvariable=self.obs_camera_var, width=3
+            self.camera_group, textvariable=self.obs_camera_var, width=2
         )
         self.entry_obs_camera.bind("<Return>", self._onObsCameraIndex)
         self.entry_obs_camera.bind("<FocusOut>", self._onObsCameraIndex)
@@ -259,8 +274,15 @@ class GUIManager:
             style="Custom.TCheckbutton",
             command=self.toggleUtura,
         )
+        # Haste gets its own frame + separator like every other
+        # checkbox row: sharing checkbox_frame4 made its row
+        # shorter (no 10px separator above it).
+        self.checkbox_separator5 = ttk.Frame(
+            self.frame, height=10, width=10, style="Custom.TFrame"
+        )
+        self.checkbox_frame5 = ttk.Frame(self.frame, style="Custom.TFrame")
         self.checkbox_haste = ttk.Checkbutton(
-            self.checkbox_frame4,
+            self.checkbox_frame5,
             text=f"Haste [{HASTE_KEY.name.upper()}]",  # type: ignore
             variable=self.option_vars[10],
             style="Custom.TCheckbutton",
@@ -991,32 +1013,44 @@ class GUIManager:
             [self.button_resume, self.button_pause, self.button_reload],
         )
 
-        # server / monitor: label + value dropdown, left-aligned.
-        # Server dropdown stretches; monitor stays natural size.
+        def pair_row(frame, left, right):
+            """Two label+control pairs in one row: left pair takes
+            3/5 of the width, right pair 2/5. Uniform columns
+            with weights 3/2 keep that ratio exact (plain weights
+            let requested sizes skew it). The gap between pairs
+            lives inside the right pair (label left padding) so
+            group widths stay exact fifths. Labels are
+            fixed-width, so controls line up across paired rows."""
+            frame.pack(fill=tk.X)
+            frame.columnconfigure(0, weight=3, uniform="pair-fifths")
+            frame.columnconfigure(1, weight=2, uniform="pair-fifths")
+            for group, column, label_padx in (
+                (left, 0, (0, 6)),
+                (right, 1, (8, 6)),
+            ):
+                group_frame, label, control = group
+                group_frame.grid(
+                    row=0, column=column, sticky="ew", pady=2
+                )
+                group_frame.columnconfigure(0, weight=0)
+                group_frame.columnconfigure(1, weight=1)
+                label.grid(row=0, column=0, sticky="w", padx=label_padx)
+                control.grid(row=0, column=1, sticky="ew")
+
+        # server (3/5) / monitor (2/5)
         self.checkbox_separator1.pack()
-        grid_row(
+        pair_row(
             self.checkbox_frame1,
-            [
-                self.label_server,
-                self.dropdown_server,
-                self.label_monitor,
-                self.dropdown_monitor,
-            ],
-            weights=[0, 1, 0, 0],
+            (self.server_group, self.label_server, self.dropdown_server),
+            (self.monitor_group, self.label_monitor, self.dropdown_monitor),
         )
 
-        # capture source (stretches) + camera index label/entry,
-        # fully inside the window with the frame's right padding
+        # capture source (3/5) / camera index (2/5)
         self.capture_separator.pack()
-        grid_row(
+        pair_row(
             self.capture_frame,
-            [
-                self.label_capture,
-                self.dropdown_capture,
-                self.obs_camera_label,
-                self.entry_obs_camera,
-            ],
-            weights=[0, 1, 0, 0],
+            (self.capture_group, self.label_capture, self.dropdown_capture),
+            (self.camera_group, self.obs_camera_label, self.entry_obs_camera),
         )
 
         # All module/stats checkboxes share one uniform 3-column
@@ -1045,22 +1079,12 @@ class GUIManager:
             ],
         )
         self.checkbox_separator4.pack()
-        self.checkbox_frame4.pack(fill=tk.X)
-        for col in range(3):
-            self.checkbox_frame4.columnconfigure(
-                col, weight=1, uniform="checks"
-            )
-        for index, box in enumerate(
-            [
-                self.checkbox_eat,
-                self.checkbox_ring,
-                self.checkbox_utura,
-                self.checkbox_haste,
-            ]
-        ):
-            box.grid(
-                row=index // 3, column=index % 3, sticky="w", pady=1
-            )
+        checkbox_row(
+            self.checkbox_frame4,
+            [self.checkbox_eat, self.checkbox_ring, self.checkbox_utura],
+        )
+        self.checkbox_separator5.pack()
+        checkbox_row(self.checkbox_frame5, [self.checkbox_haste])
 
         # container / waypoints: stacked full-width label+dropdown
         # rows so long values ("FL Poison Spider") never clip
