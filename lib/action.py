@@ -22,6 +22,7 @@ from lib.modules.strike import Strike
 from lib.modules.walk import walk, walkOnCooldown
 from lib.utils import resources
 from lib.utils.console import Console
+from lib.utils.image_locator import ImageLocator
 from lib.utils.status import Status
 from lib.utils.window_manager import WindowManager
 
@@ -49,6 +50,18 @@ def executeAction() -> None:
         resources.set_current_action('sleeping')
         time.sleep(1)
         return executeAction()
+
+    # OBS selected but unavailable: pause every action instead of
+    # falling back to (black, BattlEye) screen capture and
+    # template-matching it every tick -- that saturated the CPU
+    # and tripped the resource auto-pause on 2026-12-14.
+    # capture_ready() retries OBS at most once per retry interval
+    # and resumes automatically when it returns; the sleep keeps
+    # this gate itself from spinning.
+    if not ImageLocator.capture_ready():
+        resources.set_current_action('waiting for OBS')
+        time.sleep(0.25)
+        return
 
     if Config.getHeal() is True and Healer.active() is False:
         healer = Healer()

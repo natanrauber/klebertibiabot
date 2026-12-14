@@ -1,3 +1,4 @@
+import time
 from functools import partial
 from typing import List, Optional
 
@@ -35,8 +36,53 @@ _template_cache: dict = {}
 # active capture source is never a guess.
 _obs = None
 _obs_camera_index = None
-_obs_fallback_logged = False
+_obs_outage_logged = False
 _obs_active_logged = False
+# OBS outage gate (2026-12-14 CPU saturation): when the OBS source
+# is selected but unavailable (client window closed, Virtual Camera
+# stopped), there is NO screen fallback -- on Tibia.com/BattlEye the
+# screen capture is a black frame, so walk/attack template-match it
+# every tick, never find anything, and saturate the CPU until the
+# resource auto-pause fires (walk ticks 300-860ms, CPU 94-98%).
+# Instead actions pause and OBS is retried at most once per
+# _OBS_RETRY_SECONDS; between retries every capture call returns
+# None immediately (a monotonic-clock compare, no device/window
+# probing, no screenshot, no template matching).
+_OBS_RETRY_SECONDS = 5.0
+_obs_unavailable_until = 0.0
+_obs_healthy = False
+
+
+def _note_obs_failure(obs) -> None:
+    global _obs_outage_logged, _obs_active_logged
+    global _obs_unavailable_until, _obs_healthy
+    _obs_healthy = False
+    _obs_active_logged = False
+    _obs_unavailable_until = time.monotonic() + _OBS_RETRY_SECONDS
+    if not _obs_outage_logged:
+        reason = obs.last_error if obs is not None else "unknown error"
+        Console.log(
+            f"Capture: OBS Virtual Camera unavailable ({reason}). "
+            "Pausing actions -- no SCREEN fallback "
+            "(Tibia.com/BattlEye screen capture is black); "
+            f"retrying OBS every {_OBS_RETRY_SECONDS:.0f}s."
+        )
+        _obs_outage_logged = True
+
+
+def _note_obs_success(obs) -> None:
+    global _obs_outage_logged, _obs_active_logged
+    global _obs_unavailable_until, _obs_healthy
+    _obs_healthy = True
+    _obs_unavailable_until = 0.0
+    _obs_outage_logged = False
+    if not _obs_active_logged:
+        Console.log(f"Capture: {obs.status_message()}")
+        _obs_active_logged = True
+
+
+def _obs_outage_active() -> bool:
+    return time.monotonic() < _obs_unavailable_until
 
 
 def _obs_capture():
@@ -59,11 +105,12 @@ def _obs_screenshot(region):
     """The OBS composite for the selected monitor (cropped to region
     when one is given), or None when the camera or the client window
     is unavailable. Logs the active source once when it starts
-    working and the fallback WITH ITS REASON once per outage; the
-    caller falls back to the screen path so the bot keeps running,
-    but never silently — a silent fallback makes the two capture
-    modes indistinguishable."""
-    global _obs_fallback_logged, _obs_active_logged
+    working and the outage WITH ITS REASON once per outage.
+    Returns None while unavailable (retry-gated, see
+    _OBS_RETRY_SECONDS); the caller must NOT fall back to screen
+    capture."""
+    if _obs_outage_active():
+        return None
     obs = None
     try:
         monitor = Box(
@@ -85,20 +132,9 @@ def _obs_screenshot(region):
         if obs is not None and not obs.last_error:
             obs.last_error = f"unexpected error: {e!r}"
     if img is None:
-        _obs_active_logged = False
-        if not _obs_fallback_logged:
-            reason = obs.last_error if obs is not None else "unknown error"
-            Console.log(
-                f"Capture: OBS Virtual Camera unavailable ({reason}). "
-                "Falling back to SCREEN capture — the bot is NOT "
-                "seeing OBS frames."
-            )
-            _obs_fallback_logged = True
+        _note_obs_failure(obs)
         return None
-    _obs_fallback_logged = False
-    if not _obs_active_logged:
-        Console.log(f"Capture: {obs.status_message()}")
-        _obs_active_logged = True
+    _note_obs_success(obs)
     if region is None:
         return img
     if img.size == (int(region.width), int(region.height)):
@@ -141,15 +177,16 @@ class ImageLocator:
     ):
         # OBS source (issue #27): the composite is already in screen
         # coordinates, so it is a drop-in replacement for the BitBlt
-        # screenshot. When the camera or the client is unavailable it
-        # returns None and we fall through to the screen path (already
-        # logged once) so the bot keeps running on Pagodera.
+        # screenshot. When the camera or the client is unavailable
+        # this returns None -- never a screen screenshot. Screen
+        # capture of Tibia.com is black under BattlEye, and matching
+        # templates against it every tick saturated the CPU
+        # (2026-12-14). Callers treat None as "paused, retry later".
         if Config.getCaptureSource() == "obs":
             img = _obs_screenshot(region)
-            if img is not None:
-                if imageFilename is not None:
-                    img.save(imageFilename)
-                return img
+            if img is not None and imageFilename is not None:
+                img.save(imageFilename)
+            return img
         if region is None:
             # The selected monitor is not necessarily at (0, 0) of the
             # virtual desktop: capture its actual rectangle, or the
@@ -178,13 +215,44 @@ class ImageLocator:
         and client area — or the exact failure reason. Resets the
         transition logging so the next screenshot logs the state
         again in context."""
-        global _obs_fallback_logged, _obs_active_logged
-        _obs_fallback_logged = False
+        global _obs_outage_logged, _obs_active_logged
+        global _obs_unavailable_until
+        _obs_outage_logged = False
         _obs_active_logged = False
+        # GUI probe is an explicit user retry: bypass the outage
+        # gate so fixing OBS/index takes effect immediately.
+        _obs_unavailable_until = 0.0
+        obs = None
         try:
-            return _obs_capture().probe()
+            obs = _obs_capture()
+            ok, message = obs.probe()
         except Exception as e:  # noqa: BLE001 - report, never raise
-            return False, f"OBS Virtual Camera unavailable: {e!r}"
+            ok, message = False, f"OBS Virtual Camera unavailable: {e!r}"
+            if obs is not None and not obs.last_error:
+                obs.last_error = f"unexpected error: {e!r}"
+        if ok:
+            _note_obs_success(obs)
+        else:
+            _note_obs_failure(obs)
+        return ok, message
+
+    @staticmethod
+    def capture_ready() -> bool:
+        """True when actions may run against the selected capture
+        source. Screen source is always ready. OBS source: True
+        while healthy; during an outage False until the retry
+        deadline, then one probe decides (success resumes actions,
+        failure re-arms the gate). Cheap between retries -- this
+        is the per-tick gate that keeps a dead OBS from turning
+        into per-tick screen captures/template matches."""
+        if Config.getCaptureSource() != "obs":
+            return True
+        if _obs_healthy:
+            return True
+        if _obs_outage_active():
+            return False
+        ok, _message = ImageLocator.probe_obs()
+        return ok
 
     @staticmethod
     def screenshot_bgr():
@@ -193,6 +261,8 @@ class ImageLocator:
         match several templates share the result instead of screenshotting
         once per template."""
         screenshot = ImageLocator.screenshot()
+        if screenshot is None:
+            return None
         try:
             return cv2.cvtColor(np.array(screenshot), cv2.COLOR_RGB2BGR)
         finally:
@@ -203,6 +273,8 @@ class ImageLocator:
         """The selected monitor as an RGB numpy array, for reading pixel
         values in memory (see pixel_at). RGB matches pyautogui.pixel."""
         screenshot = ImageLocator.screenshot()
+        if screenshot is None:
+            return None
         try:
             return np.array(screenshot)
         finally:
@@ -229,17 +301,21 @@ class ImageLocator:
                 # only this region. The PIL composite path converted
                 # the full 1020x736 frame every tick for a 40px
                 # battle strip / 106px map -- steady CPU tax.
-                # region_rgb returns None on size mismatch/failure;
-                # fall through to the composite path then.
-                global _obs_fallback_logged, _obs_active_logged
+                # region_rgb returns None on size mismatch/failure.
+                # A recorded last_error is a real outage: arm the
+                # retry gate and return None (no composite retry,
+                # no screen capture). No error means size mismatch,
+                # which the composite path below still handles.
+                if _obs_outage_active():
+                    return None
                 obs = _obs_capture()
                 arr = obs.region_rgb(region)
                 if arr is not None:
-                    _obs_fallback_logged = False
-                    if not _obs_active_logged:
-                        Console.log(f"Capture: {obs.status_message()}")
-                        _obs_active_logged = True
+                    _note_obs_success(obs)
                     return arr
+                if obs.last_error:
+                    _note_obs_failure(obs)
+                    return None
             image = ImageLocator.screenshot(region=region)
             if image is None:
                 return None
@@ -340,6 +416,8 @@ class ImageLocator:
         # once per template.
         if screenshot is None:
             screenshot = ImageLocator.screenshot_bgr()
+        if screenshot is None:
+            return None
         template = _load_template(image, grayscale)
         if template is None:
             return None
@@ -364,6 +442,8 @@ class ImageLocator:
     ) -> List[Box]:
         if screenshot is None:
             screenshot = ImageLocator.screenshot_bgr()
+        if screenshot is None:
+            return []
         template = _load_template(image, grayscale)
         if template is None:
             return []

@@ -624,7 +624,8 @@ class GUIManager:
                 Console.log(
                     "Capture: NOT reloading — fix the camera index / "
                     "OBS Virtual Camera and select the source again. "
-                    "Until then screenshots fall back to SCREEN."
+                    "Until then actions stay paused (no SCREEN "
+                    "fallback) and OBS is retried automatically."
                 )
                 return
         else:
