@@ -25,11 +25,16 @@ class _DirMeta(type):
         "WAYPOINTS": "waypoints",
     }
 
+    # Server name -> image folder (Pagodera's folder is lowercase;
+    # Windows would not care, Linux does).
+    _SERVER_FOLDERS = {"Tibia.com": "Tibia.com", "Pagodera": "pagodera"}
+
     def __getattr__(cls, name: str) -> str:
         folder = _DirMeta._SERVER_DIRS.get(name)
         if folder is None:
             raise AttributeError(name)
-        return f"{cls.CWD}/images/{cls._server}/{folder}"
+        server = _DirMeta._SERVER_FOLDERS.get(cls._server, cls._server)
+        return f"{cls.CWD}/images/{server}/{folder}"
 
 
 class Dir(metaclass=_DirMeta):

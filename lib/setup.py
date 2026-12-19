@@ -20,9 +20,10 @@ def setup() -> None:
     # minimized window before focusing it, so just bring forward the
     # windows the bot needs.
     FolderManager.clear_folder(Dir.SESSION)
-    FolderManager.open_folder(Dir.SESSION)
+    # Session folder is NOT opened here anymore (it popped an
+    # Explorer window on every startup/server switch); the GUI
+    # has a "Session folder" button for that.
     WindowManager.activate("Tibia -")
-    if not Config.getOTServer():
+    if not Config.getOTServer() and Config.getCaptureSource() != "obs":
         WindowManager.activate("Projector")
-    WindowManager.activate("session")
     WindowManager.activate(uid)

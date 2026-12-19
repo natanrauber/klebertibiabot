@@ -1,3 +1,4 @@
+import time
 from functools import partial
 from typing import List, Optional
 
@@ -8,14 +9,152 @@ from PIL import ImageGrab
 from pyscreeze import Box
 
 from lib.config import Config
+from lib.utils.console import Console
 from lib.utils.dir import Dir
 
 ImageGrab.grab = partial(ImageGrab.grab, all_screens=True)
+
+# Cap OpenCV's internal thread pool: matchTemplate/cvtColor fan
+# out over every core by default, which is how a ~100MB bot
+# sustains >100% CPU (of one core) and trips the resource
+# auto-pause. Two threads keep matches fast without saturating
+# the machine the game also runs on.
+try:
+    cv2.setNumThreads(2)
+except Exception:  # noqa: BLE001 - best effort only
+    pass
 
 # Templates are fixed files; loading each one once instead of re-reading
 # (cv2.imread + PNG decode) on every match is a free win. Keyed by
 # (path, grayscale).
 _template_cache: dict = {}
+
+# OBS Virtual Camera capture (issue #27). One ObsCapture per camera
+# index, recreated when the index changes; None until first use. State
+# transitions are logged once each (active / fell back with reason /
+# recovered), not on every screenshot — but they ARE logged, so the
+# active capture source is never a guess.
+_obs = None
+_obs_camera_index = None
+_obs_outage_logged = False
+_obs_active_logged = False
+# OBS outage gate (2026-12-14 CPU saturation): when the OBS source
+# is selected but unavailable (client window closed, Virtual Camera
+# stopped), there is NO screen fallback -- on Tibia.com/BattlEye the
+# screen capture is a black frame, so walk/attack template-match it
+# every tick, never find anything, and saturate the CPU until the
+# resource auto-pause fires (walk ticks 300-860ms, CPU 94-98%).
+# Instead actions pause and OBS is retried at most once per
+# _OBS_RETRY_SECONDS; between retries every capture call returns
+# None immediately (a monotonic-clock compare, no device/window
+# probing, no screenshot, no template matching).
+_OBS_RETRY_SECONDS = 5.0
+_obs_unavailable_until = 0.0
+_obs_healthy = False
+
+
+def _note_obs_failure(obs) -> None:
+    global _obs_outage_logged, _obs_active_logged
+    global _obs_unavailable_until, _obs_healthy
+    _obs_healthy = False
+    _obs_active_logged = False
+    _obs_unavailable_until = time.monotonic() + _OBS_RETRY_SECONDS
+    if not _obs_outage_logged:
+        reason = obs.last_error if obs is not None else "unknown error"
+        Console.log(
+            f"Capture: OBS Virtual Camera unavailable ({reason}). "
+            "Pausing actions -- no SCREEN fallback "
+            "(Tibia.com/BattlEye screen capture is black); "
+            f"retrying OBS every {_OBS_RETRY_SECONDS:.0f}s."
+        )
+        _obs_outage_logged = True
+
+
+def _note_obs_success(obs) -> None:
+    global _obs_outage_logged, _obs_active_logged
+    global _obs_unavailable_until, _obs_healthy
+    _obs_healthy = True
+    _obs_unavailable_until = 0.0
+    _obs_outage_logged = False
+    if not _obs_active_logged:
+        Console.log(f"Capture: {obs.status_message()}")
+        _obs_active_logged = True
+
+
+def _obs_outage_active() -> bool:
+    return time.monotonic() < _obs_unavailable_until
+
+
+def _obs_capture():
+    """The ObsCapture for the currently configured camera index,
+    recreated when the index changes. Lazily imported so the screen
+    path never touches the OBS module (or win32gui) at import time."""
+    global _obs, _obs_camera_index
+    index = Config.getObsCameraIndex()
+    if _obs is None or _obs_camera_index != index:
+        if _obs is not None:
+            _obs.close()
+        from lib.utils.obs_capture import ObsCapture
+
+        _obs = ObsCapture(index)
+        _obs_camera_index = index
+    return _obs
+
+
+def _obs_screenshot(region):
+    """The OBS composite for the selected monitor (cropped to region
+    when one is given), or None when the camera or the client window
+    is unavailable. Logs the active source once when it starts
+    working and the outage WITH ITS REASON once per outage.
+    Returns None while unavailable (retry-gated, see
+    _OBS_RETRY_SECONDS); the caller must NOT fall back to screen
+    capture."""
+    if _obs_outage_active():
+        return None
+    obs = None
+    try:
+        monitor = Box(
+            Config.getMonitorX(),
+            Config.getMonitorY(),
+            Config.getMonitorWidth(),
+            Config.getMonitorHeight(),
+        )
+        obs = _obs_capture()
+        # Region requests (the per-tick battle strip) composite only
+        # that region; building a full-monitor canvas and cropping
+        # it every tick churns PIL buffers for nothing.
+        if region is not None and hasattr(obs, "composite_region"):
+            img = obs.composite_region(monitor, region)
+        else:
+            img = obs.composite(monitor)
+    except Exception as e:  # noqa: BLE001 - any OBS failure falls back
+        img = None
+        if obs is not None and not obs.last_error:
+            obs.last_error = f"unexpected error: {e!r}"
+    if img is None:
+        _note_obs_failure(obs)
+        return None
+    _note_obs_success(obs)
+    if region is None:
+        return img
+    if img.size == (int(region.width), int(region.height)):
+        # composite_region already built exactly this region.
+        return img
+    # Crop to the requested region (monitor-relative). PIL crop pads
+    # out-of-bounds areas with black, like a screenshot of an empty
+    # area would.
+    rel_left = int(region.left) - Config.getMonitorX()
+    rel_top = int(region.top) - Config.getMonitorY()
+    cropped = img.crop(
+        (
+            rel_left,
+            rel_top,
+            rel_left + int(region.width),
+            rel_top + int(region.height),
+        )
+    )
+    img.close()
+    return cropped
 
 
 def _load_template(image: str, grayscale: bool):
@@ -36,6 +175,18 @@ class ImageLocator:
         imageFilename: str | None = None,
         region: Optional[Box] = None,
     ):
+        # OBS source (issue #27): the composite is already in screen
+        # coordinates, so it is a drop-in replacement for the BitBlt
+        # screenshot. When the camera or the client is unavailable
+        # this returns None -- never a screen screenshot. Screen
+        # capture of Tibia.com is black under BattlEye, and matching
+        # templates against it every tick saturated the CPU
+        # (2026-12-14). Callers treat None as "paused, retry later".
+        if Config.getCaptureSource() == "obs":
+            img = _obs_screenshot(region)
+            if img is not None and imageFilename is not None:
+                img.save(imageFilename)
+            return img
         if region is None:
             # The selected monitor is not necessarily at (0, 0) of the
             # virtual desktop: capture its actual rectangle, or the
@@ -57,19 +208,77 @@ class ImageLocator:
         )
 
     @staticmethod
+    def probe_obs():
+        """Immediate OBS check for the GUI: try to open the configured
+        camera and grab one frame + the client rect right now.
+        Returns (ok, message) describing index, backend, frame size
+        and client area — or the exact failure reason. Resets the
+        transition logging so the next screenshot logs the state
+        again in context."""
+        global _obs_outage_logged, _obs_active_logged
+        global _obs_unavailable_until
+        _obs_outage_logged = False
+        _obs_active_logged = False
+        # GUI probe is an explicit user retry: bypass the outage
+        # gate so fixing OBS/index takes effect immediately.
+        _obs_unavailable_until = 0.0
+        obs = None
+        try:
+            obs = _obs_capture()
+            ok, message = obs.probe()
+        except Exception as e:  # noqa: BLE001 - report, never raise
+            ok, message = False, f"OBS Virtual Camera unavailable: {e!r}"
+            if obs is not None and not obs.last_error:
+                obs.last_error = f"unexpected error: {e!r}"
+        if ok:
+            _note_obs_success(obs)
+        else:
+            _note_obs_failure(obs)
+        return ok, message
+
+    @staticmethod
+    def capture_ready() -> bool:
+        """True when actions may run against the selected capture
+        source. Screen source is always ready. OBS source: True
+        while healthy; during an outage False until the retry
+        deadline, then one probe decides (success resumes actions,
+        failure re-arms the gate). Cheap between retries -- this
+        is the per-tick gate that keeps a dead OBS from turning
+        into per-tick screen captures/template matches."""
+        if Config.getCaptureSource() != "obs":
+            return True
+        if _obs_healthy:
+            return True
+        if _obs_outage_active():
+            return False
+        ok, _message = ImageLocator.probe_obs()
+        return ok
+
+    @staticmethod
     def screenshot_bgr():
         """The selected monitor as a BGR numpy array (the format
         get_pos/get_all_pos match against). One screenshot; callers that
         match several templates share the result instead of screenshotting
         once per template."""
         screenshot = ImageLocator.screenshot()
-        return cv2.cvtColor(np.array(screenshot), cv2.COLOR_RGB2BGR)
+        if screenshot is None:
+            return None
+        try:
+            return cv2.cvtColor(np.array(screenshot), cv2.COLOR_RGB2BGR)
+        finally:
+            screenshot.close()
 
     @staticmethod
     def screenshot_rgb():
         """The selected monitor as an RGB numpy array, for reading pixel
         values in memory (see pixel_at). RGB matches pyautogui.pixel."""
-        return np.array(ImageLocator.screenshot())
+        screenshot = ImageLocator.screenshot()
+        if screenshot is None:
+            return None
+        try:
+            return np.array(screenshot)
+        finally:
+            screenshot.close()
 
     @staticmethod
     def screenshot_region_rgb(region: Box) -> Optional[np.ndarray]:
@@ -79,18 +288,70 @@ class ImageLocator:
         coordinates. Returns an RGB array (same values as pyautogui.pixel).
         A small region grab is far cheaper than a full-screen one, which is
         what the per-tick state checks use. Returns None on any failure.
+        Goes through screenshot(), so the OBS source is honoured and the
+        screen path is byte-for-byte the old pyautogui call.
         """
         try:
-            left = int(region.left)
-            top = int(region.top)
             width = int(region.width)
             height = int(region.height)
             if width <= 0 or height <= 0:
                 return None
-            image = pyautogui.screenshot(region=(left, top, width, height))
+            if Config.getCaptureSource() == "obs":
+                # Fast path: slice the raw BGR frame and convert
+                # only this region. The PIL composite path converted
+                # the full 1020x736 frame every tick for a 40px
+                # battle strip / 106px map -- steady CPU tax.
+                # region_rgb returns None on size mismatch/failure.
+                # A recorded last_error is a real outage: arm the
+                # retry gate and return None (no composite retry,
+                # no screen capture). No error means size mismatch,
+                # which the composite path below still handles.
+                if _obs_outage_active():
+                    return None
+                obs = _obs_capture()
+                arr = obs.region_rgb(region)
+                if arr is not None:
+                    _note_obs_success(obs)
+                    return arr
+                if obs.last_error:
+                    _note_obs_failure(obs)
+                    return None
+            image = ImageLocator.screenshot(region=region)
             if image is None:
                 return None
-            return np.array(image)
+            try:
+                return np.array(image)
+            finally:
+                image.close()
+        except Exception:
+            return None
+
+    @staticmethod
+    def read_pixel(x: int, y: int):
+        """(R, G, B) at virtual-screen coordinates (x, y) from the
+        CURRENT capture source, or None when the point is outside the
+        captured monitor or the capture fails. Screen source reads the
+        real screen directly (pyautogui.pixel); OBS source reads the
+        composited frame, never the real (black) screen — so callers
+        that read a single pixel never bypass the capture source."""
+        if Config.getCaptureSource() == "obs":
+            try:
+                # 1x1 region grab instead of a full-monitor composite
+                # per pixel read.
+                image = ImageLocator.screenshot(
+                    region=Box(int(x), int(y), 1, 1)
+                )
+                if image is None:
+                    return None
+                try:
+                    px = image.getpixel((0, 0))
+                    return (int(px[0]), int(px[1]), int(px[2]))
+                finally:
+                    image.close()
+            except Exception:
+                return None
+        try:
+            return pyautogui.pixel(x, y)
         except Exception:
             return None
 
@@ -116,9 +377,31 @@ class ImageLocator:
     def _match(bgr_array, template, confidence: float):
         """All match top-left points (x, y) in monitor-relative coordinates
         for one template against one already-captured screenshot array."""
+        if (
+            template.shape[0] > bgr_array.shape[0]
+            or template.shape[1] > bgr_array.shape[1]
+        ):
+            return []
         res = cv2.matchTemplate(bgr_array, template, cv2.TM_CCOEFF_NORMED)
         loc = np.where(res >= confidence)
         return list(zip(loc[1], loc[0]))
+
+    @staticmethod
+    def _match_best(bgr_array, template, confidence: float):
+        """Best match top-left point or None. get_pos only ever uses
+        the first point; minMaxLoc avoids materializing every
+        above-threshold point of a full-monitor result map (the old
+        np.where + zip over ~1M cells, per call)."""
+        if (
+            template.shape[0] > bgr_array.shape[0]
+            or template.shape[1] > bgr_array.shape[1]
+        ):
+            return None
+        res = cv2.matchTemplate(bgr_array, template, cv2.TM_CCOEFF_NORMED)
+        _min_val, max_val, _min_loc, max_loc = cv2.minMaxLoc(res)
+        if max_val >= confidence:
+            return max_loc
+        return None
 
     @staticmethod
     def get_pos(
@@ -133,15 +416,17 @@ class ImageLocator:
         # once per template.
         if screenshot is None:
             screenshot = ImageLocator.screenshot_bgr()
+        if screenshot is None:
+            return None
         template = _load_template(image, grayscale)
         if template is None:
             return None
-        points = ImageLocator._match(screenshot, template, confidence)
-        if points:
+        point = ImageLocator._match_best(screenshot, template, confidence)
+        if point:
             # Match coordinates are relative to the captured monitor
             # region; convert them to virtual screen coordinates.
-            left = points[0][0] + Config.getMonitorX()
-            top = points[0][1] + Config.getMonitorY()
+            left = point[0] + Config.getMonitorX()
+            top = point[1] + Config.getMonitorY()
             return Box(left, top, template.shape[1], template.shape[0])
         else:
             return None
@@ -155,6 +440,8 @@ class ImageLocator:
     ) -> List[Box]:
         if screenshot is None:
             screenshot = ImageLocator.screenshot_bgr()
+        if screenshot is None:
+            return []
         template = _load_template(image, grayscale)
         if template is None:
             return []
@@ -172,7 +459,43 @@ class ImageLocator:
         region: Box,
         grayscale: bool = False,
         confidence: float = 0.9,
+        screenshot=None,
     ) -> Optional[Box]:
+        # screenshot is an optional pre-captured RGB array of the
+        # region (from screenshot_region_rgb()). Callers matching
+        # many templates against one region (the drop cleaner scans
+        # half the blacklist per pass) capture once and share it
+        # instead of recapturing the region for every template.
+        # OBS source: pyautogui.locateOnScreen screenshots the real
+        # screen itself, so it would see the black BattlEye window.
+        # Match against a crop of the composited OBS image instead,
+        # with the same semantics (first match, Box in screen coords).
+        if screenshot is not None or Config.getCaptureSource() == "obs":
+            crop = (
+                screenshot
+                if screenshot is not None
+                else ImageLocator.screenshot_region_rgb(region)
+            )
+            if crop is None:
+                return None
+            if grayscale:
+                # One conversion straight to gray (walk's map
+                # checks run this several times per tick).
+                bgr = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
+            else:
+                bgr = cv2.cvtColor(crop, cv2.COLOR_RGB2BGR)
+            template = _load_template(image, grayscale)
+            if template is None:
+                return None
+            point = ImageLocator._match_best(bgr, template, confidence)
+            if not point:
+                return None
+            return Box(
+                int(region.left) + point[0],
+                int(region.top) + point[1],
+                template.shape[1],
+                template.shape[0],
+            )
         try:
             _box = pyautogui.locateOnScreen(
                 image,
