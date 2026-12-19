@@ -1,7 +1,7 @@
 # Kleber Tibia Bot
 
 <p align="center">
-  <img src="avatar/kleber.png" alt="Kleber, the medieval rat" width="300">
+  <img src="avatar/kleber-transparent.png" alt="Kleber, the medieval rat" width="300">
 </p>
 
 ![System](https://img.shields.io/badge/windows-blue.svg)
