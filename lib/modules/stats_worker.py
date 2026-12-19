@@ -27,25 +27,25 @@ class StatsWorker(threading.Thread):
             if session_paused():
                 time.sleep(0.5)
                 continue
-            if Config.getEat() and Food.status() is False:
+            if not Status.is_paused() and Config.getEat() \
+                    and Food.status() is False:
                 Food.use()
                 Console.log("Eating food...")
-            if Config.getRing() and Ring.status() is False:
+            if not Status.is_paused() and Config.getRing() \
+                    and Ring.status() is False:
                 Ring.use()
                 Console.log("Equipping ring...")
-            if Config.getUtura() and Utura.status() is False:
+            if not Status.is_paused() and Config.getUtura() \
+                    and Utura.status() is False:
                 Utura.use()
                 Console.log("Casting utura...")
-            if Config.getHaste() and Haste.status() is False:
+            if not Status.is_paused() and Config.getHaste() \
+                    and Haste.status() is False:
                 Haste.use()
                 Console.log("Casting haste...")
             time.sleep(0.1)
         _active = False
         Console.log("Stats worker stopped...")
-        time.sleep(0.1)
-        if Config.getRing() and Ring.status():
-            Ring.use()
-            time.sleep(0.1)
 
     @staticmethod
     def active():

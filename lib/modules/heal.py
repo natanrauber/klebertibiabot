@@ -38,7 +38,8 @@ class Healer(threading.Thread):
             if session_paused():
                 time.sleep(0.5)
                 continue
-            if self.isWounded():
+            if self.isWounded() and not Status.is_paused() \
+                    and not session_paused():
                 Console.log("Healing...")
                 Keyboard.press(HEAL_KEY)
             time.sleep(0.5)

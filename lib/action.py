@@ -60,6 +60,8 @@ def _refresh_interface_after_relogin() -> None:
 
 
 def executeAction() -> None:
+    if Status.is_paused():
+        return
     # Count ticks for the resource monitor's ticks/sec (the log
     # itself is emitted by a GUI timer, independent of RUNNING
     # state -- gating it on this loop is why it stayed silent).
@@ -190,6 +192,8 @@ def executeAction() -> None:
     if Config.getAttack() and Config.getLoot():
         note_attack_state(_is_attacking())
 
+    if Status.is_paused():
+        return
     if Config.getLoot() and kill_loot_pending():
         if loot_due():
             resources.set_current_action('loot')

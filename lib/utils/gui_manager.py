@@ -378,28 +378,34 @@ class GUIManager:
         self.rootWindow.quit()
 
     def resume(self, focus=True):
+        # Buttons first: the GUI must show the default Pause option
+        # state even if the stop-actions key press below raises.
         self._auto_resume_token = getattr(self, "_auto_resume_token", 0) + 1
-        if focus:
-            self.rootWindow.focus()
-        Status.resume()
         if focus:
             self.rootWindow.focus()
         self.button_pause.config(state=tk.NORMAL, text="Pause")
         self.button_resume.config(state=tk.DISABLED, text="Running")
         self.button_reload.config(state=tk.DISABLED)
-        loop_thread = threading.Thread(
-            target=main_loop
-        )  # create a "loop_thread" thread to run "main_loop"
-        loop_thread.start()  # start the "loop_thread"
+        Status.resume()
+        if focus:
+            self.rootWindow.focus()
+        # Quick pause/resume: the old loop may not have seen the
+        # pause yet and is still alive -- a second loop would
+        # double every action and the CPU. Reuse it.
+        loop_thread = getattr(self, "_loop_thread", None)
+        if loop_thread is None or not loop_thread.is_alive():
+            loop_thread = threading.Thread(target=main_loop, daemon=True)
+            self._loop_thread = loop_thread
+            loop_thread.start()
 
     def pause(self, focus=True):
         self._auto_resume_token = getattr(self, "_auto_resume_token", 0) + 1
         if focus:
             self.rootWindow.focus()
-        Status.pause()  # stops the "main_loop"
         self.button_resume.config(state=tk.NORMAL, text="Resume")
         self.button_pause.config(state=tk.DISABLED, text="Paused")
         self.button_reload.config(state=tk.NORMAL)
+        Status.pause()  # stops the "main_loop" + stop-actions key
 
     def reload(self):
         self.rootWindow.focus()
