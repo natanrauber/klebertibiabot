@@ -185,9 +185,9 @@ def setHasLoot(value: bool):
 
 def loot(reason: str = "kill") -> None:
     global _kill_loot_pending, _kill_pending_since, _was_attacking, _last_loot_at
-    if Mouse.is_locked():
-        time.sleep(0.1)
-        return loot(reason)
+    if not Mouse.wait_for_unlock():
+        Console.log("loot skipped: mouse lock not released in time")
+        return
     _kill_loot_pending = False
     _kill_pending_since = None
     _was_attacking = False
