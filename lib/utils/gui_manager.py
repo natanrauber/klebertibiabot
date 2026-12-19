@@ -1,5 +1,6 @@
 import datetime as dt
 import os
+import sys
 import threading
 import tkinter as tk
 from ctypes import byref, c_int, sizeof, windll
@@ -31,10 +32,16 @@ class GUIManager:
 
     def __init__(self):
         # root
-        self.rootWindow = tk.Tk()
-        _icon_dir = os.path.join(os.path.dirname(__file__), "..", "..", "avatar")
+        # own taskbar identity, else Windows shows the python.exe icon
         try:
-            self.rootWindow.iconbitmap(os.path.join(_icon_dir, "kleber-icon.ico"))
+            windll.shell32.SetCurrentProcessExplicitAppUserModelID("natanrauber.kleber")
+        except Exception:
+            pass
+        self.rootWindow = tk.Tk()
+        _base = getattr(sys, "_MEIPASS", os.path.join(os.path.dirname(__file__), "..", ".."))
+        _icon_dir = os.path.join(_base, "avatar")
+        try:
+            self.rootWindow.iconbitmap(default=os.path.join(_icon_dir, "kleber-icon.ico"))
         except Exception:
             try:
                 self._icon = tk.PhotoImage(
