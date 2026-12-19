@@ -1,13 +1,11 @@
-"""Kleber avatar, test 4: Last Planegazer perspective/proportions.
+"""Kleber avatar, test 5: soft plush style (like Muse's avatar, not a copy).
 
-Redrawn after analyzing the reference sprite (64x64, figure ~38x37 in
-the bottom-right): diagonal NW->SE composition, oversized head in the
-upper-left, huge gold pauldrons flanking the head (right one lower,
-in perspective), foreshortened dark robe, pale tattered skirt, right
-arm trailing down-right holding the black cube, one boot planted at
-bottom-center and the other trailing to the right. Original 32x32
-matrix, not a copy of the game sprite. Tibia conventions: black
-outline at the background, light from the top-left, muted palette.
+Same visual language as Muse's default avatar -- rounded plush body,
+smooth inset face, dot eyes, tiny smile, blush -- but Kleber's own
+identity: dusty blue-grey fur instead of cream, an amber antenna orb
+and a small amber chest emblem (the bot's status light). Drawn as a
+32x32 matrix of palette values, rendered by replacing each value
+with its color. No image model, stdlib only.
 
     python avatar/kleber_avatar.py            # kleber-32.png
     python avatar/kleber_avatar.py --preview  # + kleber-preview.png (512px)
@@ -20,62 +18,48 @@ from pathlib import Path
 
 PALETTE = {
     ".": (0, 0, 0, 0),
-    "K": (5, 5, 12, 255),        # outline
-    "H": (211, 220, 235, 255),   # silver hair highlight
-    "h": (165, 180, 205, 255),   # silver hair
-    "j": (105, 122, 155, 255),   # hair shade
-    "F": (238, 220, 201, 255),   # pale face / hands
-    "f": (205, 170, 140, 255),   # face shade
-    "E": (0, 200, 40, 255),      # glowing green eyes
-    "M": (165, 10, 20, 255),     # mouth
-    "G": (228, 171, 48, 255),    # gold light
-    "g": (182, 127, 28, 255),    # gold mid
-    "o": (90, 55, 10, 255),      # gold dark
-    "O": (45, 28, 18, 255),      # pauldron spiral
-    "R": (62, 46, 58, 255),      # dark robe
-    "r": (38, 28, 40, 255),      # robe shade
-    "S": (169, 167, 149, 255),   # pale skirt
-    "s": (124, 122, 109, 255),   # skirt shade
-    "d": (84, 82, 72, 255),      # skirt fold / hem shade
-    "B": (110, 76, 50, 255),     # boots
-    "b": (62, 42, 30, 255),      # boot shade
-    "W": (235, 235, 230, 255),   # cuffs
-    "C": (25, 25, 32, 255),      # black cube
-    "c": (90, 200, 220, 255),    # cube glint
+    "L": (174, 196, 210, 255),   # fur highlight
+    "M": (122, 150, 171, 255),   # fur
+    "S": (90, 114, 136, 255),    # fur shade
+    "F": (255, 240, 218, 255),   # face
+    "P": (246, 174, 160, 255),   # blush
+    "E": (28, 32, 42, 255),      # eyes / smile
+    "W": (255, 255, 255, 255),   # glint
+    "A": (255, 183, 77, 255),    # amber orb / emblem
 }
 
 MATRIX = [
-    "................................",
-    "...........KKKKKK...............",
-    ".........KKHHHHHHjK.............",
-    "........KHHhhhhhhjjK............",
-    ".......KHhhHHHHHjjjK............",
-    ".......KhhKKFFFFKjjK............",
-    "...KKK.KhhKFFFFFFKjjK...........",
-    "..KGGGgKhKEEFFEEKjK.............",
-    ".KGoOOgKhKFFFFFFKjjK.KKKKK......",
-    ".KGoGogKhhFfFFfFKjjKKGGGGGgK....",
-    "..KgggKKKhFFMMFFKjKKgOOOogGK....",
-    "..KKKK.KhhKFFFFKjjKKgGgogogK....",
-    ".......KFFKhKKKjKK.KgggggK......",
-    ".......KFFKRRRRRrK..KKKKK.......",
-    ".......KWWKRRRRRRrK.............",
-    "........KKKRRRRRRrrK.KFFK.......",
-    "...........KRRRRRRrrKKFFK.......",
-    "..........KSSSSSSSssKKWWK.KKK...",
-    ".........KSSsSSSSSSssK.KK.KCCK..",
-    ".........KSSsSSsSSssdK...KCcCK..",
-    "........KSSSSSSSSsssdK..KCCCK...",
-    "........KSSsSSSSsSssdK...KKK....",
-    "........KSSsSSsSSssdK...........",
-    ".........KSSSSSSsssdKK..........",
-    "..........KSsSSSssdK.KBBBK......",
-    "..........KSSsSssdKKKBBBBBK.....",
-    "...........KKsKKK...KbbbbK......",
-    "............KBBBBK...KKKKK......",
-    "...........KBBBBBBK.............",
-    "...........KbbbbbbK.............",
-    "...........KKKKKKKK.............",
+    "...............AA...............",
+    "..............AAAA..............",
+    "...............SS...............",
+    "...........MLLLLLLLLS...........",
+    ".........LMMMMMMMMMMMMS.........",
+    "........LMMMMMMMMMMMMMMS........",
+    "........LMMMMFFFFFFMMMMS........",
+    "........LMMFFFFFFFFFFMMS........",
+    ".......LMMFFEEFFFFEEFFMMS.......",
+    ".......LMMFFEEFFFFEEFFMMS.......",
+    ".......LMMPPFFFFFFFFPPMMS.......",
+    ".......LMMPFFFEFFEFFFPMMS.......",
+    ".......LMMMFFFFEEFFFFMMMS.......",
+    ".......LMMMMMFFFFFFMMMMMS.......",
+    "......LMMMMMMMMMMMMMMMMMMS......",
+    ".....MMMMMMMMMMMMMMMMMMMMMS.....",
+    "....MMMMSMMMMMMMMMMMMMMSMMMS....",
+    "....MMMMSMMMMMMMMMMMMMMSMMMS....",
+    "....MMMMSMMMMMMAAMMMMMMSMMMS....",
+    "....MMMMSMMMMMAAAAMMMMMSMMMS....",
+    "....MMMMSMMMMMMAAMMMMMMSMMMS....",
+    ".....MMMMMMMMMMMMMMMMMMMMMS.....",
+    ".....MMMMMMMMMMMMMMMMMMMMMS.....",
+    "........MMMMMMMMMMMMMMMS........",
+    "........MMMMMMMMMMMMMMMS........",
+    ".........MMMMMMMMMMMMMS.........",
+    ".........MMMMMMMMMMMMMS.........",
+    ".........MMMMMMMMMMMMMS.........",
+    "........MMMMMMM..MMMMMMS........",
+    "........MMMMMMM..MMMMMMS........",
+    "........SSSSSSS..SSSSSSS........",
     "................................",
 ]
 
