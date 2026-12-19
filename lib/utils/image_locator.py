@@ -427,9 +427,7 @@ class ImageLocator:
             # region; convert them to virtual screen coordinates.
             left = point[0] + Config.getMonitorX()
             top = point[1] + Config.getMonitorY()
-            right = left + template.shape[1]
-            bottom = top + template.shape[0]
-            return Box(left, top, right, bottom)
+            return Box(left, top, template.shape[1], template.shape[0])
         else:
             return None
 
@@ -452,9 +450,7 @@ class ImageLocator:
         for pt in points:
             left = pt[0] + Config.getMonitorX()
             top = pt[1] + Config.getMonitorY()
-            right = left + template.shape[1]
-            bottom = top + template.shape[0]
-            boxes.append(Box(left, top, right, bottom))
+            boxes.append(Box(left, top, template.shape[1], template.shape[0]))
         return boxes
 
     @staticmethod
