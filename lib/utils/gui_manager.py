@@ -378,6 +378,7 @@ class GUIManager:
         self.rootWindow.quit()
 
     def resume(self, focus=True):
+        self._auto_resume_token = getattr(self, "_auto_resume_token", 0) + 1
         if focus:
             self.rootWindow.focus()
         Status.resume()
@@ -392,6 +393,7 @@ class GUIManager:
         loop_thread.start()  # start the "loop_thread"
 
     def pause(self, focus=True):
+        self._auto_resume_token = getattr(self, "_auto_resume_token", 0) + 1
         if focus:
             self.rootWindow.focus()
         Status.pause()  # stops the "main_loop"
@@ -1146,10 +1148,25 @@ class GUIManager:
         self.rootWindow.after(50, self._pause_hotkey_poll)
 
     def _auto_pause(self):
-        # Same state as pressing Pause; only when actually running
-        # so a spike while already paused changes nothing.
-        if not Status.is_paused():
-            self.pause()
+        # Resource spike: pause briefly, then auto-resume after
+        # 1s so the character is not left undefended. The spike
+        # detector stays disarmed (cooldown), so resuming cannot
+        # immediately re-trigger. A manual Pause/Resume in that
+        # second cancels the pending auto-resume via the token.
+        if Status.is_paused():
+            return
+        self.pause(focus=False)
+        token = getattr(self, "_auto_resume_token", 0) + 1
+        self._auto_resume_token = token
+        Console.log("Resources: auto-resuming in 1s")
+        self.rootWindow.after(1000, self._auto_resume, token)
+
+    def _auto_resume(self, token):
+        if token != getattr(self, "_auto_resume_token", None):
+            return
+        if Status.is_paused():
+            Console.log("Resources: auto-resumed after spike")
+            self.resume(focus=False)
 
     def _resources_tick(self):
         # GUI timer, independent of RUNNING/PAUSED: the monitor

@@ -54,8 +54,12 @@ SPIKE_REARM_RATIO = 1.20
 SPIKE_COOLDOWN_SECONDS = 600.0
 # Sustained-growth rule: a slow leak on a ~100MB process never
 # trips +50% vs the 25s average, so also auto-pause when RSS
-# reaches baseline + BASELINE_GROWTH_PAUSE_BYTES or
-# BASELINE_GROWTH_RATIO x baseline, once per episode.
+# reaches BOTH baseline + BASELINE_GROWTH_PAUSE_BYTES and
+# BASELINE_GROWTH_RATIO x baseline, once per episode. Both are
+# required because the baseline is sampled cold (~64MB before
+# OpenCV/templates/capture warm up): 2x alone is only 128MB,
+# inside the normal 130-161MB working set seen 2026-12-18,
+# which fell back to 93-119MB seconds later -- not a leak.
 BASELINE_GROWTH_PAUSE_BYTES = 150 * 1024 * 1024
 BASELINE_GROWTH_RATIO = 2.0
 
@@ -162,7 +166,7 @@ def _check_spike(now, rss, cpu_percent, baseline=None, paused=None):
     if line is None and _spike_armed and baseline:
         if (
             rss >= baseline + BASELINE_GROWTH_PAUSE_BYTES
-            or rss >= baseline * BASELINE_GROWTH_RATIO
+            and rss >= baseline * BASELINE_GROWTH_RATIO
         ):
             line = (
                 f"Resources: SPIKE RSS {rss / 1048576:.0f} MB vs "
