@@ -1,4 +1,13 @@
-"""Kleber avatar, option 1 (test): robot knight.
+"""Kleber avatar, test 2: Tibia-style golem knight.
+
+Style notes (from Tibia creature/item sprites): 32x32 tile, 1-bit
+transparency, pure-black outline wherever the sprite touches the
+background, light source fixed at the top-left (highlights upper-left,
+shadows lower-right, no pillow shading), muted earthy palette with
+3-4 shades per material, and an asymmetric oblique pose (height
+leaning up-left, shield low-left, sword raised right). Kleber reads
+as a mago-mechanical golem -- riveted steel, brass, leather, wooden
+shield -- rather than a modern robot.
 
 The artwork is a 32x32 matrix. Each character is a palette key;
 ``render`` replaces every value with its color and writes a PNG.
@@ -14,54 +23,59 @@ import zlib
 from pathlib import Path
 
 PALETTE = {
-    ".": (0, 0, 0, 0),        # transparent
-    "K": (26, 28, 44, 255),   # outline
-    "S": (192, 203, 220, 255),  # steel light
-    "s": (139, 155, 180, 255),  # steel mid
-    "D": (90, 105, 136, 255),   # steel dark
-    "W": (244, 244, 244, 255),  # highlight
-    "F": (38, 43, 68, 255),     # face / visor
-    "E": (115, 239, 247, 255),  # eye glow
-    "Y": (255, 205, 117, 255),  # gold
-    "y": (239, 125, 87, 255),   # gold shade
-    "R": (177, 62, 83, 255),    # plume red
-    "r": (125, 44, 63, 255),    # plume shade
-    "B": (59, 93, 201, 255),    # tunic blue
+    ".": (0, 0, 0, 0),          # transparent
+    "K": (0, 0, 0, 255),        # outline (black at background)
+    "W": (216, 221, 226, 255),  # steel highlight
+    "S": (174, 184, 192, 255),  # steel light
+    "s": (125, 136, 148, 255),  # steel mid
+    "D": (76, 86, 95, 255),     # steel dark
+    "d": (50, 58, 66, 255),     # steel shadow / ground shadow
+    "F": (46, 42, 38, 255),     # dark iron face
+    "E": (255, 181, 46, 255),   # amber glow (eyes, antenna orb)
+    "e": (255, 224, 138, 255),  # amber hot spot
+    "G": (217, 164, 65, 255),   # brass light
+    "g": (138, 90, 30, 255),    # brass dark
+    "R": (142, 47, 43, 255),    # tabard red
+    "r": (92, 29, 32, 255),     # tabard shade
+    "L": (122, 74, 43, 255),    # leather
+    "l": (78, 46, 26, 255),     # leather dark
+    "B": (154, 106, 63, 255),   # shield wood light
+    "b": (101, 67, 33, 255),    # shield wood dark
 }
 
 MATRIX = [
-    "...............KK...............",
-    "..............KrrK..............",
-    ".............KYrrRK.............",
-    "............KYRrrRRK............",
-    ".............KRrrRK.............",
-    "..........KKKSSSSSsKKK..........",
-    "........KKSSSSSSSSSSssKK........",
-    ".......KSSSSSSSSSSSSSsssK.......",
-    "......KSSSSSSSSYYSSSSSsssK......",
-    "......KYKYYYKYYRRYYKYYYKYK......",
-    "......KyyyyyyyyRRyyyyyyyyK......",
-    "......KSSSDDDDDDDDDDDDsssK......",
-    "......KSDsFFFFFFFFFFFFsDsK......",
-    "......KSDsFFWEFFFFWEFFsDsK......",
-    "......KSDsFFEEFFFFEEFFsDsK......",
-    "......KSDsFFFFFFFFFFFFsDsK......",
-    ".......KDsFFFEFFFFEFFFsDK.......",
-    ".......KDsFFFFEEEEFFFFsDK.......",
-    "........KSDDDDDDDDDDDDsK........",
-    ".........KKSSSSYYSSssKK.........",
-    "...........KKSSYYssKK...........",
-    ".............KDDDDK.............",
-    ".....KKKKKKKKBBBBBBKKKKKKKK.....",
-    "....KSSSSRrBBBBBBBBBBrRSSSSK....",
-    "...KSSSSsRrBBBBYYBBBBrRsSSSSK...",
-    "...KSSSSsRrBBBYYYYBBBrRsSSSSK...",
-    "...KSSSSsRrBBYYRRYYBBrRsSSSSK...",
-    "....KSSSSRrBBBYYYYBBBrRSSSSK....",
-    "....KSSSSRrBBBBYYBBBBrRSSSSK....",
-    ".....KSSSRrBBBBBBBBBBrRSSSK.....",
-    ".....KSSSRrBBBBBBBBBBrRSSSK.....",
-    ".....KKKKKKKKKKKKKKKKKKKKKK.....",
+    "..KK............................",
+    ".KEEK...........................",
+    ".KEeKK..........................",
+    "..KKKK....KKK.........K.........",
+    ".....KKKKWWSSSK......KWK........",
+    ".....KKKKWWSSSSSSsK.KWSsK.......",
+    ".......KWSSSSSSSSSsKKWSsK.......",
+    "......KSSSSSSSSSSSSsKWSsK.......",
+    "......KSsGGGGGGGGGGsKWSsK.......",
+    ".....KSsKFFFFFFFFFFKdKWSsK......",
+    ".....KSSKFFEEEFEEEFFKdWSsK......",
+    ".....KSsKFFFFFFFFFFFKdWSsK......",
+    "......KsKFFFFFFFFFFKdKWSsK......",
+    "......KSsKFFKFKFKFFKdKWSsK......",
+    ".......KSSsKKKKKKKdKKWSsK.......",
+    "....KKKKKSSSSSSSSSSddKWSsK......",
+    "..KKSSSSKSSSSSSSSSSddKKGGGKK....",
+    ".KSBBBBsKSSsRRRRsDDdKLLKlK......",
+    ".KSBBGGbsKSsRRGRRsDdKLLKlK......",
+    "KSBBBGGbKSsRGGGRsDdKKKKgK.......",
+    "KSBBBBbKSsSRRGRRsDDdK...........",
+    ".KSBBBbKSSSSsRRsDDDdK...........",
+    ".KsbBBbKSsSSSSSSDDdKK...........",
+    "..KsbbbKSSsSSSSDDDdKLlK.........",
+    "...KKKKKSsLLLLLLlDDKKK..........",
+    "........KSSsKKKKKKdK............",
+    ".......KDDDK....KddK............",
+    "......KDDDDK....KddK............",
+    ".....KLLLLLK...KlllK............",
+    "....KLLLLLLK..KllllK............",
+    "...KKKKKKKKK..KKKKKKK...........",
+    "....dddddddddddddddd............",
 ]
 
 
