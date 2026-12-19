@@ -1,4 +1,5 @@
 import datetime as dt
+import os
 import threading
 import tkinter as tk
 from ctypes import byref, c_int, sizeof, windll
@@ -31,6 +32,17 @@ class GUIManager:
     def __init__(self):
         # root
         self.rootWindow = tk.Tk()
+        _icon_dir = os.path.join(os.path.dirname(__file__), "..", "..", "avatar")
+        try:
+            self.rootWindow.iconbitmap(os.path.join(_icon_dir, "kleber-icon.ico"))
+        except Exception:
+            try:
+                self._icon = tk.PhotoImage(
+                    file=os.path.join(_icon_dir, "kleber-icon-256.png")
+                )
+                self.rootWindow.iconphoto(True, self._icon)
+            except Exception:
+                pass
         self.rootWindow.attributes(  # type: ignore
             "-topmost",
             not self.rootWindow.attributes("-topmost"),  # type: ignore
