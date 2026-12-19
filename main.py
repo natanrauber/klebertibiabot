@@ -2,6 +2,7 @@ import ctypes
 import sys
 
 from lib.setup import setup
+from lib.utils import crash
 from lib.utils.folder_manager import FolderManager
 from lib.utils.gui_manager import GUIManager
 
@@ -16,6 +17,7 @@ def is_admin() -> bool:
 
 
 if is_admin():
+    crash.install()
     FolderManager.delete_file("./dist/compiler.exe")
     setup()
     gui_manager = GUIManager()

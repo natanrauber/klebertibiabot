@@ -17,7 +17,61 @@ from lib.utils.status import Status
 _lastWalkTime = None
 _walk_cooldown = 1
 
+# Walk scan throttle + shared map capture (2026-12-14 CPU
+# saturation): walk() used to run on every main-loop tick whenever
+# no waypoint click had set the cooldown -- each run doing up to
+# four separate region captures + template matches (reached /
+# visible / stuck / locate). Against a black BattlEye screen
+# fallback nothing ever matched, so that repeated ~30x/s and
+# saturated the CPU. Now: at most one scan per interval, and all
+# matches in a scan share one captured map region (also the legit
+# screen-source path: one pyautogui region grab instead of four
+# locateOnScreen calls).
+_WALK_SCAN_INTERVAL = 0.25
+_last_walk_scan_at = 0.0
+_map_shot = None
+_map_shot_at = 0.0
+_map_shot_box = None
+
+
+def _map_screenshot():
+    """The map region as an RGB array, captured at most once per
+    scan interval and shared by every match in the scan. None when
+    capture is unavailable (OBS outage) -- callers must not click
+    or rotate waypoints on None."""
+    global _map_shot, _map_shot_at, _map_shot_box
+    box = GameUI.getMap()
+    now = time.monotonic()
+    if (
+        _map_shot is not None
+        and _map_shot_box == box
+        and now - _map_shot_at < _WALK_SCAN_INTERVAL
+    ):
+        return _map_shot
+    _map_shot = ImageLocator.screenshot_region_rgb(box)
+    _map_shot_at = now
+    _map_shot_box = box
+    return _map_shot
+
 _try = 0
+
+# Unstuck behavior disabled for now (Natan, 2026-12-12 OBS test): Walk
+# was tracking waypoints correctly, then the unstuck path kicked in
+# (destroy_items from _reachedLastWaypoint at _try == 10) and the bot
+# "freaked out" and crashed. Keep every unstuck entry point gated off
+# until it is revisited; flip this back to True to re-enable.
+UNSTUCK_ENABLED = False
+
+_unstuck_disabled_logged = False
+
+
+def _log_unstuck_disabled(action: str) -> None:
+    global _unstuck_disabled_logged
+    if not _unstuck_disabled_logged:
+        _unstuck_disabled_logged = True
+        Console.log(
+            f"Unstuck disabled (UNSTUCK_ENABLED=False), skipping {action}"
+        )
 
 
 def getHuntList() -> list[str]:
@@ -38,10 +92,14 @@ def setHunt(value: str):
 
 
 def _locateOnMap(image: str) -> Box | None:
+    shot = _map_screenshot()
+    if shot is None:
+        return None
     return ImageLocator.get_pos_on_region(
         image,
         GameUI.getMap(),
         grayscale=True,
+        screenshot=shot,
     )
 
 
@@ -55,10 +113,23 @@ def _locateOnMapCenter(image: str, size: int = 28) -> Box | None:
             size,
             size,
         )
+        shot = _map_screenshot()
+        if shot is None:
+            return None
+        # Slice the shared map capture to the center region;
+        # get_pos_on_region treats `screenshot` as that region's
+        # crop, so coordinates stay correct without a new capture.
+        _map = GameUI.getMap()
+        _x0 = max(0, int(_region.left) - int(_map.left))
+        _y0 = max(0, int(_region.top) - int(_map.top))
+        _crop = shot[_y0:_y0 + size, _x0:_x0 + size]
+        if _crop.shape[0] == 0 or _crop.shape[1] == 0:
+            return None
         return ImageLocator.get_pos_on_region(
             image,
             region=_region,
             grayscale=True,
+            screenshot=_crop,
         )
 
 
@@ -113,15 +184,20 @@ def _reachedLastWaypoint():
     _box = None
 
     if _try == 10:
-        for _ in range(5):
-            stack_items()
-            time.sleep(0.5)
-        for _ in range(3):
-            destroy_items()
-        for _ in range(5):
-            stack_items()
-            time.sleep(0.5)
-        return True
+        if not UNSTUCK_ENABLED:
+            _log_unstuck_disabled("stack/destroy items")
+            # Fall through to the normal reached check below so
+            # waypoint progression continues without unstuck.
+        else:
+            for _ in range(5):
+                stack_items()
+                time.sleep(0.5)
+            for _ in range(3):
+                destroy_items()
+            for _ in range(5):
+                stack_items()
+                time.sleep(0.5)
+            return True
 
     if "stairs" in _name or "hole" in _name:
         return not _isLastWaypointVisible()
@@ -137,11 +213,7 @@ def _reachedLastWaypoint():
 
 def _isLastWaypointVisible():
     _waypoint = _waypoints[len(_waypoints) - 1]
-    _box = ImageLocator.get_pos_on_region(
-        _waypoint,
-        GameUI.getMap(),
-        grayscale=True,
-    )
+    _box = _locateOnMap(_waypoint)
     if isinstance(_box, Box):
         return True
     return False
@@ -157,8 +229,13 @@ def _maybeStuck():
 
 def _isStuck():
     if _maybeStuck():
+        # last_map_view.png is a crop of the map region itself, so
+        # match it inside the map region only. The old get_pos()
+        # took a full-monitor screenshot and matchTemplate over
+        # 1366x768 every walk tick -- a major CPU cost for a
+        # yes/no "map unchanged" check.
         _last_map_view = f"{Dir.TEMP}/last_map_view.png"
-        _box = ImageLocator.get_pos(_last_map_view)
+        _box = _locateOnMap(_last_map_view)
         if isinstance(_box, Box):
             return True
     return False
@@ -167,6 +244,9 @@ def _isStuck():
 def _unstuck():
     global _maybe_stuck
     _maybe_stuck = False
+    if not UNSTUCK_ENABLED:
+        _log_unstuck_disabled("unstuck attack")
+        return
     if hasTarget():
         attack()
 
@@ -208,8 +288,10 @@ def _useRope() -> None:
     if not Mouse.wait_for_unlock():
         Console.log("rope use skipped: mouse lock not released in time")
         return
-    if _try == 10:
+    if _try == 10 and UNSTUCK_ENABLED:
         return rope_all()
+    if _try == 10:
+        _log_unstuck_disabled("rope_all")
     Keyboard.press(STOP_ALL_ACTIONS_KEY)
     time.sleep(0.5)
     Mouse.lock(True)
@@ -229,6 +311,21 @@ def walk():
     if len(_waypoints) == 0:
         Console.log("No hunt selected")
         return
+    # Capture unavailable (OBS outage): pause safely -- no clicks,
+    # no waypoint rotation, no template matching against a black
+    # screen fallback. capture_ready() retries OBS periodically
+    # and walk resumes on its own when it returns.
+    if not ImageLocator.capture_ready():
+        return
+    # Throttle scans: a not-found waypoint used to re-scan (four
+    # captures + matches) every main-loop tick.
+    global _last_walk_scan_at
+    _now = time.monotonic()
+    if _now - _last_walk_scan_at < _WALK_SCAN_INTERVAL:
+        return
+    _last_walk_scan_at = _now
+    if _map_screenshot() is None:
+        return
     if _lastWalkTime is not None:
         if _reachedLastWaypoint():
             _checkLastWaypointSpecial()
@@ -237,12 +334,26 @@ def walk():
         else:
             if _isLastWaypointVisible():
                 if _isStuck():
-                    return _unstuck()
-                _repeatLastWaypoint()
+                    if UNSTUCK_ENABLED:
+                        return _unstuck()
+                    # Unstuck disabled: clear the stuck flag and keep
+                    # walking to the next waypoint normally instead of
+                    # returning early or re-arming the stuck check.
+                    global _maybe_stuck
+                    _maybe_stuck = False
+                    _log_unstuck_disabled("unstuck")
+                else:
+                    _repeatLastWaypoint()
     _waypoint = _waypoints[0]
     _box = _locateOnMap(_waypoint)
     if isinstance(_box, Box):
-        Console.log(f"walking to waypoint {_getWaypointName(_waypoint)}")
+        _map = GameUI.getMap()
+        Console.log(
+            f"walking to waypoint {_getWaypointName(_waypoint)} "
+            f"(map box {_map.left},{_map.top} {_map.width}x{_map.height}, "
+            f"waypoint at {_box.left},{_box.top}, "
+            f"click {_box.left + 3},{_box.top + 3})"
+        )
         _walk(_box)
     _waypoints.remove(_waypoint)
     _waypoints.append(_waypoint)
