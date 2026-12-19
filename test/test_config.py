@@ -121,6 +121,19 @@ def test_set_OTServer_updates_server():
     Config.setOTServer(False)
 
 
+def test_connection_lost_template_per_server():
+    # Each server has its exact dialog image (Tibia.com textured,
+    # Pagodera flat dark); they must not be copies of each other.
+    templates = {}
+    for server in ("Tibia.com", "Pagodera"):
+        Config.setServer(server)
+        path = f"{Dir.INTERFACE}/connection_lost.png"
+        with open(path, "rb") as f:
+            templates[server] = f.read()
+    Config.setServer("Tibia.com")
+    assert templates["Tibia.com"] != templates["Pagodera"]
+
+
 def test_set_server_invalid():
     try:
         Config.setServer("invalid")

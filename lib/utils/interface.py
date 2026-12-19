@@ -83,8 +83,10 @@ class GameUI:
     @staticmethod
     def connection_lost_template() -> str:
         """The modal 'Connection lost' dialog (331x152) shown
-        when the game server connection drops. It overlays the
-        frozen game screen, so the in-game anchors below can
+        when the game server connection drops. Resolved per
+        server: Tibia.com's dialog is textured, Pagodera's is
+        flat dark, so each folder carries its exact image.
+        It overlays the frozen game screen, so the in-game anchors below can
         still match behind it -- session.py checks this first.
         Detection only: the bot never clicks its Ok button."""
         return _connection_lost_dialog()
