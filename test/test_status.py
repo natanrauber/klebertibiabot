@@ -1,3 +1,4 @@
+import threading
 import time
 
 from lib.utils.status import Status
@@ -32,3 +33,19 @@ def test_sleep():
     Status.sleep(1)
     end_time = time.time()
     assert end_time - start_time >= 1
+
+
+def test_sleep_sets_sleeping_flag():
+    # Regression: sleep() wrote _sleep while is_sleeping()
+    # read _sleeping, so the gate in action.py never fired.
+    worker = threading.Thread(target=Status.sleep, args=(0.3,))
+    worker.start()
+    time.sleep(0.05)
+    assert Status.is_sleeping() is True
+    worker.join()
+    assert Status.is_sleeping() is False
+
+
+def test_state_paused():
+    Status._is_paused = True
+    assert Status.state() == "PAUSED"
