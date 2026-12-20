@@ -1,4 +1,6 @@
 import datetime as dt
+import os
+import sys
 import threading
 import tkinter as tk
 from ctypes import Structure, byref, c_int, c_long, sizeof, windll
@@ -72,7 +74,24 @@ class GUIManager:
         # __init__ before widgets exist, hence the ready flag.
         self._layout_ready = False
         # root
+        # own taskbar identity, else Windows shows the python.exe icon
+        try:
+            windll.shell32.SetCurrentProcessExplicitAppUserModelID("natanrauber.kleber")
+        except Exception:
+            pass
         self.rootWindow = tk.Tk()
+        _base = getattr(sys, "_MEIPASS", os.path.join(os.path.dirname(__file__), "..", ".."))
+        _icon_dir = os.path.join(_base, "avatar")
+        try:
+            self.rootWindow.iconbitmap(default=os.path.join(_icon_dir, "kleber-icon.ico"))
+        except Exception:
+            try:
+                self._icon = tk.PhotoImage(
+                    file=os.path.join(_icon_dir, "kleber-icon-256.png")
+                )
+                self.rootWindow.iconphoto(True, self._icon)
+            except Exception:
+                pass
         self.rootWindow.attributes(  # type: ignore
             "-topmost",
             not self.rootWindow.attributes("-topmost"),  # type: ignore

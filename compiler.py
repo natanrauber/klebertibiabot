@@ -7,7 +7,7 @@ from lib.utils.folder_manager import FolderManager
 FolderManager.clear_folder("./dist")
 
 # build .exe
-buildCmd = f"pyinstaller ./main.py --name {uid} --onefile --noconsole"
+buildCmd = f"pyinstaller ./main.py --name {uid} --onefile --noconsole --icon ./avatar/kleber-icon.ico --add-data \"./avatar/kleber-icon.ico;avatar\" --add-data \"./avatar/kleber-icon-256.png;avatar\""
 subprocess.run(["powershell", "-Command", buildCmd])
 
 # clear build files
