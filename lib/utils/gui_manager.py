@@ -1,7 +1,9 @@
 import datetime as dt
+import os
+import sys
 import threading
 import tkinter as tk
-from ctypes import byref, c_int, sizeof, windll
+from ctypes import Structure, byref, c_int, c_long, sizeof, windll
 from tkinter import StringVar, ttk
 
 from lib.config import (
@@ -18,19 +20,78 @@ from lib.modules.attack import disable_attack, enable_attack, setupAttack
 from lib.modules.walk import getHuntList, setHunt
 from lib.setup import setup
 from lib.uid import uid
+from lib.utils import crash, resources
+from lib.utils.pause_hotkey import PauseHotkey
 from lib.utils.console import Console
 from lib.utils.dir import Dir
 from lib.utils.folder_manager import FolderManager
+from lib.utils.image_locator import ImageLocator
 from lib.utils.interface import GameUI
+from lib.utils.session import reset_session_state
 from lib.utils.status import Status
+from lib.utils.ui_layout import Rect, expand_client_to_window, free_strip
 from lib.utils.window_manager import WindowManager
+
+
+class _WinRect(Structure):
+    _fields_ = [
+        ("left", c_long),
+        ("top", c_long),
+        ("right", c_long),
+        ("bottom", c_long),
+    ]
 
 
 class GUIManager:
 
+    @staticmethod
+    def _dropdown(parent, variable, values, command):
+        """Readonly combobox dropdown, text left-aligned.
+
+        ttk.OptionMenu (Menubutton) centers its text and has no
+        anchor option, so long values clipped on both sides at
+        strip width. A readonly Combobox left-aligns natively
+        and keeps the arrow clear of the text."""
+        # width=2: requested size stays tiny so grid weights, not
+        # the combobox's 20-char default, decide column widths
+        # (a weight-0 monitor combobox otherwise eats the row).
+        box = ttk.Combobox(
+            parent,
+            textvariable=variable,
+            values=values,
+            state="readonly",
+            width=2,
+        )
+        box.bind(
+            "<<ComboboxSelected>>",
+            lambda _event: command(variable.get()),
+        )
+        return box
+
     def __init__(self):
+        # Layout is applied at startup only; reload/server/monitor
+        # switches preserve geometry. reload() can fire from
+        # __init__ before widgets exist, hence the ready flag.
+        self._layout_ready = False
         # root
+        # own taskbar identity, else Windows shows the python.exe icon
+        try:
+            windll.shell32.SetCurrentProcessExplicitAppUserModelID("natanrauber.kleber")
+        except Exception:
+            pass
         self.rootWindow = tk.Tk()
+        _base = getattr(sys, "_MEIPASS", os.path.join(os.path.dirname(__file__), "..", ".."))
+        _icon_dir = os.path.join(_base, "avatar")
+        try:
+            self.rootWindow.iconbitmap(default=os.path.join(_icon_dir, "kleber-icon.ico"))
+        except Exception:
+            try:
+                self._icon = tk.PhotoImage(
+                    file=os.path.join(_icon_dir, "kleber-icon-256.png")
+                )
+                self.rootWindow.iconphoto(True, self._icon)
+            except Exception:
+                pass
         self.rootWindow.attributes(  # type: ignore
             "-topmost",
             not self.rootWindow.attributes("-topmost"),  # type: ignore
@@ -77,27 +138,87 @@ class GUIManager:
             self.frame, height=10, width=10, style="Custom.TFrame"
         )
         self.checkbox_frame1 = ttk.Frame(self.frame, style="Custom.TFrame")
-        self.selected_server = tk.StringVar(self.checkbox_frame1)
-        self.selected_server.set(f"Server: {Config.getServer()}")
-        self.dropdown_server = ttk.OptionMenu(
-            self.checkbox_frame1,
+        # Server/monitor and capture/camera are paired rows: the
+        # left pair (Server/Capture) takes 3/5 of the row width,
+        # the right pair (Monitor/Camera) 2/5 (see pair_row in
+        # configure_widgets). Each pair is its own group frame so
+        # the split is exact regardless of label/control sizes.
+        self.server_group = ttk.Frame(
+            self.checkbox_frame1, style="Custom.TFrame"
+        )
+        self.monitor_group = ttk.Frame(
+            self.checkbox_frame1, style="Custom.TFrame"
+        )
+        # Label + value-only dropdowns: the old "Server: Tibia.com"
+        # prefixed values, centered in half-width columns, clipped
+        # on both sides at strip width. Handlers still strip the
+        # prefix, so value-only labels are compatible. Fixed label
+        # width (8 chars = "Monitor:"/"Capture:") aligns the
+        # dropdowns vertically across the two paired rows.
+        self.label_server = ttk.Label(
+            self.server_group, text="Server:", width=8, style="Custom.TLabel"
+        )
+        self.selected_server = tk.StringVar(self.server_group)
+        self.selected_server.set(Config.getServer())
+        self.dropdown_server = self._dropdown(
+            self.server_group,
             self.selected_server,
-            f"Server: {Config.getServer()}",
-            *Config.getServerList(),
-            command=self.selectServer,
+            [v.removeprefix("Server: ") for v in Config.getServerList()],
+            self.selectServer,
         )
-        self.server_monitor_separator = ttk.Frame(
-            self.checkbox_frame1, height=10, width=8, style="Custom.TFrame"
+        self.label_monitor = ttk.Label(
+            self.monitor_group, text="Monitor:", width=8, style="Custom.TLabel"
         )
-        self.selected_monitor = tk.StringVar(self.checkbox_frame1)
-        self.selected_monitor.set(f"Monitor: {Config.getMonitor()}")
-        self.dropdown_monitor = ttk.OptionMenu(
-            self.checkbox_frame1,
+        self.selected_monitor = tk.StringVar(self.monitor_group)
+        self.selected_monitor.set(str(Config.getMonitor()))
+        self.dropdown_monitor = self._dropdown(
+            self.monitor_group,
             self.selected_monitor,
-            f"Monitor: {Config.getMonitor()}",
-            *Config.getMonitorList(),
-            command=self.selectMonitor,
+            [
+                v.removeprefix("Monitor: ")
+                for v in Config.getMonitorList()
+            ],
+            self.selectMonitor,
         )
+        # Capture source (issue #27): "Screen" is the BitBlt path used
+        # on Pagodera; "OBS Virtual Camera" reads the game from OBS on
+        # official Tibia.com, where BattlEye blacks out screenshots.
+        self.capture_separator = ttk.Frame(
+            self.frame, height=10, width=10, style="Custom.TFrame"
+        )
+        self.capture_frame = ttk.Frame(self.frame, style="Custom.TFrame")
+        self.capture_group = ttk.Frame(
+            self.capture_frame, style="Custom.TFrame"
+        )
+        self.camera_group = ttk.Frame(
+            self.capture_frame, style="Custom.TFrame"
+        )
+        self.label_capture = ttk.Label(
+            self.capture_group, text="Capture:", width=8, style="Custom.TLabel"
+        )
+        self.selected_capture = tk.StringVar(self.capture_group)
+        self.selected_capture.set(Config.getCaptureSourceLabel())
+        self.dropdown_capture = self._dropdown(
+            self.capture_group,
+            self.selected_capture,
+            [
+                v.removeprefix("Capture: ")
+                for v in Config.getCaptureSourceList()
+            ],
+            self.selectCapture,
+        )
+        self.obs_camera_label = ttk.Label(
+            self.camera_group, text="Camera:", width=8, style="Custom.TLabel"
+        )
+        self.obs_camera_var = tk.StringVar(self.camera_group)
+        self.obs_camera_var.set(str(Config.getObsCameraIndex()))
+        # width=2 like the dropdowns: the 2/5 group width, not the
+        # entry's requested size, decides how wide it renders.
+        self.entry_obs_camera = ttk.Entry(
+            self.camera_group, textvariable=self.obs_camera_var, width=2
+        )
+        self.entry_obs_camera.bind("<Return>", self._onObsCameraIndex)
+        self.entry_obs_camera.bind("<FocusOut>", self._onObsCameraIndex)
         self.checkbox_separator2 = ttk.Frame(
             self.frame, height=10, width=10, style="Custom.TFrame"
         )
@@ -173,8 +294,15 @@ class GUIManager:
             style="Custom.TCheckbutton",
             command=self.toggleUtura,
         )
+        # Haste gets its own frame + separator like every other
+        # checkbox row: sharing checkbox_frame4 made its row
+        # shorter (no 10px separator above it).
+        self.checkbox_separator5 = ttk.Frame(
+            self.frame, height=10, width=10, style="Custom.TFrame"
+        )
+        self.checkbox_frame5 = ttk.Frame(self.frame, style="Custom.TFrame")
         self.checkbox_haste = ttk.Checkbutton(
-            self.checkbox_frame4,
+            self.checkbox_frame5,
             text=f"Haste [{HASTE_KEY.name.upper()}]",  # type: ignore
             variable=self.option_vars[10],
             style="Custom.TCheckbutton",
@@ -182,39 +310,61 @@ class GUIManager:
         )
 
         # dropdowns
+        # Waypoints default to empty: no hunt is pre-selected, and
+        # Walk cannot be enabled until one is (see toggleWalk).
         self.selected_hunt = tk.StringVar(self.frame)
-        self.selected_hunt.set(f"Waypoints: {getHuntList()[1]}")
-        self.selectHunt(value=f"Waypoints: {getHuntList()[1]}")
+        self.selected_hunt.set("")
+        setHunt("")
         self.dropdown_separator1 = ttk.Frame(
             self.frame, height=10, width=10, style="Custom.TFrame"
         )
         self.dropdown_frame = ttk.Frame(self.frame, style="Custom.TFrame")
-        self.dropdown_hunt = ttk.OptionMenu(
+        self.label_hunt = ttk.Label(
+            self.dropdown_frame, text="Waypoints:", style="Custom.TLabel"
+        )
+        self.dropdown_hunt = self._dropdown(
             self.dropdown_frame,
             self.selected_hunt,
-            f"Waypoints: {getHuntList()[1]}",
-            *[f"Waypoints: {h}" for h in getHuntList()],
-            command=self.selectHunt,
+            getHuntList(),
+            self.selectHunt,
         )
+        # Container defaults to empty too: no container is
+        # pre-selected, and Drop cannot be enabled until one is
+        # (see toggleDrop).
         self.selected_container = tk.StringVar(self.frame)
-        self.selected_container.set(
-            f"Container: {GameUI.getContainerList()[1]}"
-        )
-        GameUI.setContainer(GameUI.getContainerList()[1])
+        self.selected_container.set("")
+        GameUI.setContainer("")
         self.dropdown_separator2 = ttk.Frame(
             self.dropdown_frame, height=10, width=8, style="Custom.TFrame"
         )
-        self.dropdown_container = ttk.OptionMenu(
+        self.label_container = ttk.Label(
+            self.dropdown_frame, text="Container:", style="Custom.TLabel"
+        )
+        self.dropdown_container = self._dropdown(
             self.dropdown_frame,
             self.selected_container,
-            f"Container: {GameUI.getContainerList()[1]}",
-            *[f"Container: {c}" for c in GameUI.getContainerList()],
-            command=self.selectContainer,
+            GameUI.getContainerList(),
+            self.selectContainer,
         )
 
-        # console
+        # console, with small utility buttons above it: copy the
+        # internal terminal logs, open the session folder (setup()
+        # no longer opens it on startup).
         self.console_separator = ttk.Frame(
             self.frame, height=10, width=10, style="Custom.TFrame"
+        )
+        self.console_buttons_frame = ttk.Frame(
+            self.frame, style="Custom.TFrame"
+        )
+        self.button_copy_logs = ttk.Button(
+            self.console_buttons_frame,
+            text="Copy logs",
+            command=self.copy_logs,
+        )
+        self.button_session_folder = ttk.Button(
+            self.console_buttons_frame,
+            text="Session folder",
+            command=self.open_session_folder,
         )
         self.console = Console(self.frame)
 
@@ -226,33 +376,60 @@ class GUIManager:
         time_to_wait = (next_6am - now).total_seconds() * 1000
         self.rootWindow.after(int(time_to_wait), self.close)
 
+    def copy_logs(self):
+        text = self.console.get_text()
+        self.rootWindow.clipboard_clear()
+        self.rootWindow.clipboard_append(text)
+        self.rootWindow.update()  # keep clipboard after focus change
+        Console.log(f"Logs copied to clipboard ({len(text)} chars)")
+
+    def open_session_folder(self):
+        import os
+
+        os.makedirs(Dir.SESSION, exist_ok=True)
+        FolderManager.open_folder(Dir.SESSION)
+
     def close(self):
+        if getattr(self, "_pause_hotkey", None) is not None:
+            self._pause_hotkey.stop()
         self.pause()
         self.rootWindow.destroy()
         self.rootWindow.quit()
 
-    def resume(self):
-        self.rootWindow.focus()
-        Status.resume()
-        self.rootWindow.focus()
+    def resume(self, focus=True):
+        # Buttons first: the GUI must show the default Pause option
+        # state even if the stop-actions key press below raises.
+        self._auto_resume_token = getattr(self, "_auto_resume_token", 0) + 1
+        if focus:
+            self.rootWindow.focus()
         self.button_pause.config(state=tk.NORMAL, text="Pause")
         self.button_resume.config(state=tk.DISABLED, text="Running")
         self.button_reload.config(state=tk.DISABLED)
-        loop_thread = threading.Thread(
-            target=main_loop
-        )  # create a "loop_thread" thread to run "main_loop"
-        loop_thread.start()  # start the "loop_thread"
+        Status.resume()
+        if focus:
+            self.rootWindow.focus()
+        # Quick pause/resume: the old loop may not have seen the
+        # pause yet and is still alive -- a second loop would
+        # double every action and the CPU. Reuse it.
+        loop_thread = getattr(self, "_loop_thread", None)
+        if loop_thread is None or not loop_thread.is_alive():
+            loop_thread = threading.Thread(target=main_loop, daemon=True)
+            self._loop_thread = loop_thread
+            loop_thread.start()
 
-    def pause(self):
-        self.rootWindow.focus()
-        Status.pause()  # stops the "main_loop"
+    def pause(self, focus=True):
+        self._auto_resume_token = getattr(self, "_auto_resume_token", 0) + 1
+        if focus:
+            self.rootWindow.focus()
         self.button_resume.config(state=tk.NORMAL, text="Resume")
         self.button_pause.config(state=tk.DISABLED, text="Paused")
         self.button_reload.config(state=tk.NORMAL)
+        Status.pause()  # stops the "main_loop" + stop-actions key
 
     def reload(self):
         self.rootWindow.focus()
         Console.log("Reloading...")
+        reset_session_state()
         FolderManager.clear_folder(Dir.SESSION)
         Config.logScreenInfo()
         # A failed locate logs the error and returns False; the bot stays
@@ -314,6 +491,109 @@ class GUIManager:
             )
 
         Console.log("Reload complete")
+        # Window geometry is applied ONLY at startup (see start()):
+        # reload / server switch / monitor switch must preserve
+        # the current window position/size exactly as-is.
+
+    # -- window sizing: fill the free strip beside the Tibia window --
+
+    def _monitor_rect(self) -> Rect:
+        monitor = Rect(
+            Config.getMonitorX(),
+            Config.getMonitorY(),
+            Config.getMonitorWidth(),
+            Config.getMonitorHeight(),
+        )
+        if Config.getVisibleTaskbar():
+            # Visible taskbar eats part of the monitor: use the work
+            # area when it belongs to the selected monitor (the API
+            # reports the primary monitor's work area).
+            try:
+                rect = _WinRect()
+                # SPI_GETWORKAREA = 0x0030
+                if windll.user32.SystemParametersInfoW(
+                    0x0030, 0, byref(rect), 0
+                ):
+                    work = Rect(
+                        rect.left,
+                        rect.top,
+                        rect.right - rect.left,
+                        rect.bottom - rect.top,
+                    )
+                    if (
+                        monitor.x <= work.x < monitor.right
+                        and monitor.y <= work.y < monitor.bottom
+                    ):
+                        return work
+            except Exception:  # noqa: BLE001 - fall back to monitor
+                pass
+        return monitor
+
+    def _tibia_rect(self):
+        outer = WindowManager.get_window_rect("Tibia -")
+        if outer is not None:
+            return Rect(*outer)
+        client = WindowManager.get_client_rect("Tibia -")
+        if client is not None:
+            return expand_client_to_window(Rect(*client))
+        return None
+
+    def apply_window_layout(self):
+        """Size/position the bot window to fill the free strip
+        beside the Tibia window exactly (perfect split).
+
+        Called ONLY at startup (initial window creation). Reload,
+        server switch and monitor switch never call this, so the
+        window position/size is preserved as-is. If the Tibia
+        window is not found at startup or leaves no usable strip,
+        the default geometry is kept and never snapped later."""
+        if not self._layout_ready:
+            return
+        try:
+            monitor = self._monitor_rect()
+            tibia = self._tibia_rect()
+            strip = free_strip(monitor, tibia)
+            if strip is None or tibia is None:
+                Console.log(
+                    "UI: Tibia window not found or no free strip, "
+                    "keeping current window size"
+                )
+                return
+            self._set_outer_geometry(strip)
+            Console.log(
+                f"UI: bot window {strip.width}x{strip.height} "
+                f"at ({strip.x},{strip.y}), "
+                f"Tibia window {tibia.width}x{tibia.height} "
+                f"at ({tibia.x},{tibia.y}), "
+                f"monitor {monitor.width}x{monitor.height}"
+            )
+        except Exception as e:  # noqa: BLE001 - never break reload
+            Console.log(f"UI: layout failed ({e!r}), keeping size")
+
+    def _set_outer_geometry(self, rect: Rect):
+        """Set geometry so the OUTER window (frame included) fills
+        rect exactly. Tk geometry sizes the client area, so measure
+        the decoration delta and compensate."""
+        self.rootWindow.geometry(
+            f"{rect.width}x{rect.height}+{rect.x}+{rect.y}"
+        )
+        self.rootWindow.update_idletasks()
+        try:
+            import win32gui
+
+            hwnd = windll.user32.GetParent(self.rootWindow.winfo_id())
+            left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+            delta_w = (right - left) - self.rootWindow.winfo_width()
+            delta_h = (bottom - top) - self.rootWindow.winfo_height()
+            offset_x = self.rootWindow.winfo_rootx() - left
+            offset_y = self.rootWindow.winfo_rooty() - top
+            if delta_w or delta_h or offset_x or offset_y:
+                self.rootWindow.geometry(
+                    f"{rect.width - delta_w}x{rect.height - delta_h}"
+                    f"+{rect.x + offset_x}+{rect.y + offset_y}"
+                )
+        except Exception:  # noqa: BLE001 - uncompensated is close
+            pass
 
     def selectServer(self, value: StringVar | str):
         if isinstance(value, StringVar):
@@ -354,6 +634,79 @@ class GUIManager:
         self.reload()
         Console.log(f"Monitor: {Config.getMonitor()}")
 
+    def _applyCaptureSelection(self):
+        """Probe the selected source and re-locate components with it.
+
+        Switching the dropdown alone used to change only future
+        screenshots: already-located component boxes stayed as the
+        old source found them, and a broken OBS setup silently fell
+        back to screen capture, so both modes looked identical.
+        Now: probe OBS immediately and log the result (index,
+        backend, frame size — or the exact failure reason), and
+        reload() like a monitor switch does so components are
+        re-located through the new source. If the probe fails, skip
+        the reload (modules keep their boxes) and say so loudly."""
+        if Config.getCaptureSource() == "obs":
+            ok, message = ImageLocator.probe_obs()
+            Console.log(f"Capture: {message}")
+            if not ok:
+                Console.log(
+                    "Capture: NOT reloading — fix the camera index / "
+                    "OBS Virtual Camera and select the source again. "
+                    "Until then actions stay paused (no SCREEN "
+                    "fallback) and OBS is retried automatically."
+                )
+                return
+        else:
+            Console.log("Capture: Screen (screenshot)")
+        self.reload()
+
+    def selectCapture(self, value: StringVar | str):
+        # ImageLocator reads the capture source on every screenshot,
+        # so no restart is needed; _applyCaptureSelection probes the
+        # new source and re-locates components through it. OBS
+        # Virtual Camera is usually index 1 when a real webcam is
+        # 0 — change the Camera field if it is not.
+        if isinstance(value, StringVar):
+            label = value.get()
+        else:
+            label = value
+        label = label.removeprefix("Capture: ")
+        new_source = Config.getCaptureSourceKey(label)
+        if new_source == Config.getCaptureSource():
+            # Re-selecting the current source re-probes/reloads, so
+            # it doubles as a retry after fixing OBS or the index.
+            if new_source == "obs":
+                self._applyCaptureSelection()
+            return
+        Config.setCaptureSource(new_source)
+        Console.log(f"Capture: {Config.getCaptureSourceLabel()}")
+        self._applyCaptureSelection()
+
+    def _onObsCameraIndex(self, event=None):
+        # Apply the camera index when the user presses Enter or leaves
+        # the field; revert to the current value on bad input.
+        raw = self.obs_camera_var.get().strip()
+        try:
+            value = int(raw)
+            if value < 0:
+                raise ValueError
+        except ValueError:
+            self.obs_camera_var.set(str(Config.getObsCameraIndex()))
+            Console.log(
+                f"Camera index: invalid ({raw!r}), "
+                f"kept {Config.getObsCameraIndex()}"
+            )
+            return
+        if value == Config.getObsCameraIndex():
+            return
+        Config.setObsCameraIndex(value)
+        Console.log(f"Camera index: {value}")
+        if Config.getCaptureSource() == "obs":
+            # New index = new device: probe it now and re-locate
+            # components through it, same as a source switch.
+            self._applyCaptureSelection()
+
     def resetModuleCheckboxes(self):
         for var in self.option_vars:
             var.set(False)
@@ -372,12 +725,23 @@ class GUIManager:
             checkbox.state(["!selected"])  # type: ignore
 
     def resetHuntAndContainer(self):
-        default_hunt = getHuntList()[1]
-        self.selected_hunt.set(f"Waypoints: {default_hunt}")
-        setHunt(default_hunt)
-        default_container = GameUI.getContainerList()[1]
-        self.selected_container.set(f"Container: {default_container}")
-        GameUI.setContainer(default_container)
+        # Same defaults as startup: waypoints and container both
+        # empty. Empty waypoints force Walk off, empty container
+        # forces Drop off.
+        self.selected_hunt.set("")
+        setHunt("")
+        if Config.getWalk():
+            Config.setWalk(False)
+            self.option_vars[1].set(False)
+            self.checkbox_walk.state(["!selected"])  # type: ignore
+            Console.log("Walk: disabled (no waypoints selected)")
+        self.selected_container.set("")
+        GameUI.setContainer("")
+        if Config.getDrop():
+            Config.setDrop(False)
+            self.option_vars[3].set(False)
+            self.checkbox_drop.state(["!selected"])  # type: ignore
+            Console.log("Drop: disabled (no container selected)")
 
     def _tryEnable(self, checkbox, var, setter, locate, name):
         """Enable a module and run its setup; revert the checkbox on failure.
@@ -434,6 +798,12 @@ class GUIManager:
         Console.log(f"Heal: {Config.getHeal()}")
 
     def toggleWalk(self):
+        if not Config.getWalk() and not self.selected_hunt.get().strip():
+            # No waypoints selected: Walk has nowhere to go.
+            self.option_vars[1].set(False)
+            self.checkbox_walk.state(["!selected"])  # type: ignore
+            Console.log("Walk: select waypoints first")
+            return
         self.checkbox_walk.state(  # type: ignore
             ["!selected" if Config.getWalk() else "selected"],
         )
@@ -483,6 +853,12 @@ class GUIManager:
         Console.log(f"Eat: {Config.getEat()}")
 
     def toggleDrop(self):
+        if not Config.getDrop() and not self.selected_container.get().strip():
+            # No container selected: Drop has nowhere to look.
+            self.option_vars[3].set(False)
+            self.checkbox_drop.state(["!selected"])  # type: ignore
+            Console.log("Drop: select container first")
+            return
         self.checkbox_drop.state(  # type: ignore
             ["!selected" if Config.getDrop() else "selected"],
         )
@@ -562,25 +938,41 @@ class GUIManager:
             value = value.get()
         hunt = value.removeprefix("Waypoints: ")
         setHunt(hunt)
+        if not hunt.strip() and Config.getWalk():
+            Config.setWalk(False)
+            self.option_vars[1].set(False)
+            self.checkbox_walk.state(["!selected"])  # type: ignore
+            Console.log("Walk: disabled (no waypoints selected)")
         self.reload()
-        Console.log(f"Selected hunt: {hunt}")
+        Console.log(f"Selected hunt: {hunt if hunt.strip() else '(none)'}")
 
     def selectContainer(self, value: StringVar | str):
         if isinstance(value, StringVar):
             value = value.get()
         container = value.removeprefix("Container: ")
         GameUI.setContainer(container)
+        if not container.strip() and Config.getDrop():
+            Config.setDrop(False)
+            self.option_vars[3].set(False)
+            self.checkbox_drop.state(["!selected"])  # type: ignore
+            Console.log("Drop: disabled (no container selected)")
         self.reload()
-        Console.log(f"Selected container: {container}")
+        Console.log(
+            f"Selected container: {container if container.strip() else '(none)'}"
+        )
 
     def configure_widgets(self):
         style = ttk.Style(self.rootWindow)
         # style.theme_use('clam')
         style.configure("Custom.TFrame", background="#f9f9f9")  # type: ignore
+        style.configure("Custom.TLabel", background="#f9f9f9")  # type: ignore
+        # Dropdowns are readonly Comboboxes (see _dropdown):
+        # left-aligned text, no fixed char width -- width=10 on
+        # the old OptionMenus truncated "Server: Tibia.com".
         style.configure(  # type: ignore
             "Pause.TButton",
             padding=5,
-            width=16,
+            width=10,
             borderRadius=11,
             background="#f9f9f9",
         )
@@ -591,7 +983,7 @@ class GUIManager:
         style.configure(  # type: ignore
             "Resume.TButton",
             padding=5,
-            width=16,
+            width=10,
             borderRadius=11,
             background="#f9f9f9",
         )
@@ -602,7 +994,7 @@ class GUIManager:
         style.configure(  # type: ignore
             "Reload.TButton",
             padding=5,
-            width=16,
+            width=10,
             borderRadius=11,
             background="#f9f9f9",
         )
@@ -610,7 +1002,6 @@ class GUIManager:
             "Custom.TCheckbutton",
             background="#f9f9f9",
             foreground="red",
-            width=10,
         )
         style.map(  # type: ignore
             "Custom.TCheckbutton",
@@ -618,56 +1009,136 @@ class GUIManager:
         )
 
         self.rootWindow.title(uid)
-        self.rootWindow.geometry("382x388")
+        # Default until apply_window_layout() fits the window into
+        # the free strip beside Tibia at startup (~345px wide on a
+        # 1366x768 monitor). Resizable; manual adjustments stick,
+        # reload never re-applies the split.
+        self.rootWindow.geometry("382x428")
+        self.rootWindow.minsize(300, 428)
         self.rootWindow.configure(bg="#f9f9f9")
-        self.rootWindow.resizable(False, False)
-        self.frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        self.rootWindow.resizable(True, True)
+        self.frame.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
 
-        # buttons
-        self.buttons_frame.pack()
-        self.button_resume.pack(side=tk.LEFT)
-        self.button_separator1.pack(side=tk.LEFT)
-        self.button_pause.pack(side=tk.LEFT)
-        self.button_separator2.pack(side=tk.LEFT)
-        self.button_reload.pack(side=tk.LEFT)
+        def grid_row(frame, widgets, weights=None, sticky="ew"):
+            """Lay widgets in one grid row stretching with the
+            window. Equal weights = equal columns; weight 0 keeps
+            the widget's natural size. Uniform 6px gaps, no
+            separator widgets, outer padding comes from the root
+            frame's padx=8."""
+            frame.pack(fill=tk.X)
+            weights = weights or [1] * len(widgets)
+            for col, (widget, weight) in enumerate(zip(widgets, weights)):
+                frame.columnconfigure(col, weight=weight)
+                widget.grid(
+                    row=0,
+                    column=col,
+                    sticky=sticky,
+                    padx=(0, 6) if col < len(widgets) - 1 else 0,
+                    pady=2,
+                )
 
-        # checkboxes
+        # buttons: three equal columns
+        grid_row(
+            self.buttons_frame,
+            [self.button_resume, self.button_pause, self.button_reload],
+        )
+
+        def pair_row(frame, left, right):
+            """Two label+control pairs in one row: left pair takes
+            3/5 of the width, right pair 2/5. Uniform columns
+            with weights 3/2 keep that ratio exact (plain weights
+            let requested sizes skew it). The gap between pairs
+            lives inside the right pair (label left padding) so
+            group widths stay exact fifths. Labels are
+            fixed-width, so controls line up across paired rows."""
+            frame.pack(fill=tk.X)
+            frame.columnconfigure(0, weight=3, uniform="pair-fifths")
+            frame.columnconfigure(1, weight=2, uniform="pair-fifths")
+            for group, column, label_padx in (
+                (left, 0, (0, 6)),
+                (right, 1, (8, 6)),
+            ):
+                group_frame, label, control = group
+                group_frame.grid(
+                    row=0, column=column, sticky="ew", pady=2
+                )
+                group_frame.columnconfigure(0, weight=0)
+                group_frame.columnconfigure(1, weight=1)
+                label.grid(row=0, column=0, sticky="w", padx=label_padx)
+                control.grid(row=0, column=1, sticky="ew")
+
+        # server (3/5) / monitor (2/5)
         self.checkbox_separator1.pack()
-        self.checkbox_frame1.pack(fill=tk.BOTH, expand=True)
-        self.dropdown_server.configure(width=24)
-        self.dropdown_server.pack(side=tk.LEFT)
-        self.server_monitor_separator.pack(side=tk.LEFT)
-        self.dropdown_monitor.configure(width=24)
-        self.dropdown_monitor.pack(side=tk.LEFT)
+        pair_row(
+            self.checkbox_frame1,
+            (self.server_group, self.label_server, self.dropdown_server),
+            (self.monitor_group, self.label_monitor, self.dropdown_monitor),
+        )
+
+        # capture source (3/5) / camera index (2/5)
+        self.capture_separator.pack()
+        pair_row(
+            self.capture_frame,
+            (self.capture_group, self.label_capture, self.dropdown_capture),
+            (self.camera_group, self.obs_camera_label, self.entry_obs_camera),
+        )
+
+        # All module/stats checkboxes share one uniform 3-column
+        # grid (same column x in every row frame, left-aligned),
+        # so columns line up vertically instead of the old
+        # 3-col rows over an offset 2x2 stats block.
+        def checkbox_row(frame, boxes):
+            frame.pack(fill=tk.X)
+            for col in range(3):
+                frame.columnconfigure(col, weight=1, uniform="checks")
+            for col, box in enumerate(boxes):
+                box.grid(row=0, column=col, sticky="w", pady=1)
+
         self.checkbox_separator2.pack()
-        self.checkbox_frame2.pack(fill=tk.BOTH, expand=True)
-        self.checkbox_walk.pack(side=tk.LEFT, padx=(0, 10))
-        self.checkbox_loot.pack(side=tk.LEFT, padx=(0, 10))
-        self.checkbox_drop.pack(side=tk.LEFT, padx=(0, 0))
+        checkbox_row(
+            self.checkbox_frame2,
+            [self.checkbox_walk, self.checkbox_loot, self.checkbox_drop],
+        )
         self.checkbox_separator3.pack()
-        self.checkbox_frame3.pack(fill=tk.BOTH, expand=True)
-        self.checkbox_heal.pack(side=tk.LEFT, padx=(0, 10))
-        self.checkbox_attack.pack(side=tk.LEFT, padx=(0, 10))
-        self.checkbox_strike.pack(side=tk.LEFT, padx=(0, 10))
+        checkbox_row(
+            self.checkbox_frame3,
+            [
+                self.checkbox_heal,
+                self.checkbox_attack,
+                self.checkbox_strike,
+            ],
+        )
         self.checkbox_separator4.pack()
-        self.checkbox_frame4.pack(fill=tk.BOTH, expand=True)
-        self.checkbox_eat.pack(side=tk.LEFT, padx=(0, 10))
-        self.checkbox_ring.pack(side=tk.LEFT, padx=(0, 10))
-        self.checkbox_utura.pack(side=tk.LEFT, padx=(0, 10))
-        self.checkbox_haste.pack(side=tk.LEFT, padx=(0, 0))
+        checkbox_row(
+            self.checkbox_frame4,
+            [self.checkbox_eat, self.checkbox_ring, self.checkbox_utura],
+        )
+        self.checkbox_separator5.pack()
+        checkbox_row(self.checkbox_frame5, [self.checkbox_haste])
 
-        # dropdowns
+        # container / waypoints: stacked full-width label+dropdown
+        # rows so long values ("FL Poison Spider") never clip
         self.dropdown_separator1.pack()
-        self.dropdown_frame.pack()
-        self.dropdown_container.configure(width=24)
-        self.dropdown_container.pack(side=tk.LEFT)
-        self.dropdown_separator2.pack(side=tk.LEFT)
-        self.dropdown_hunt.configure(width=24)
-        self.dropdown_hunt.pack(side=tk.LEFT)
+        self.dropdown_frame.pack(fill=tk.X)
+        self.dropdown_frame.columnconfigure(0, weight=0)
+        self.dropdown_frame.columnconfigure(1, weight=1)
+        self.label_container.grid(
+            row=0, column=0, sticky="w", padx=(0, 6), pady=2
+        )
+        self.dropdown_container.grid(row=0, column=1, sticky="ew", pady=2)
+        self.label_hunt.grid(
+            row=1, column=0, sticky="w", padx=(0, 6), pady=2
+        )
+        self.dropdown_hunt.grid(row=1, column=1, sticky="ew", pady=2)
 
-        # console
+        # console fills all remaining height (log cap + thread-safe
+        # queue live in Console itself)
         self.console_separator.pack()
-        self.console.pack(fill=tk.BOTH)
+        grid_row(
+            self.console_buttons_frame,
+            [self.button_copy_logs, self.button_session_folder],
+        )
+        self.console.pack(fill=tk.BOTH, expand=True)
 
         HWND = windll.user32.GetParent(self.rootWindow.winfo_id())
         windll.dwmapi.DwmSetWindowAttribute(
@@ -680,8 +1151,73 @@ class GUIManager:
             HWND, 34, byref(c_int(0x00312C8D)), sizeof(c_int)
         )
 
+    def _toggle_pause_hotkey(self):
+        # Global Pause key, pressed while Tibia may be focused:
+        # same state as the Pause/Resume buttons, but never steal
+        # focus from the game.
+        target = "RUNNING" if Status.is_paused() else "PAUSED"
+        Console.log(f"Pause key: {target}")
+        if Status.is_paused():
+            self.resume(focus=False)
+        else:
+            self.pause(focus=False)
+
+    def _pause_hotkey_poll(self):
+        # Listener thread only queues; toggling (Tk widgets) runs
+        # here on the GUI thread.
+        try:
+            if getattr(self, "_pause_hotkey", None) is not None:
+                self._pause_hotkey.poll()
+        except Exception:  # noqa: BLE001 - hotkey never breaks GUI
+            pass
+        self.rootWindow.after(50, self._pause_hotkey_poll)
+
+    def _auto_pause(self):
+        # Resource spike: pause briefly, then auto-resume after
+        # 1s so the character is not left undefended. The spike
+        # detector stays disarmed (cooldown), so resuming cannot
+        # immediately re-trigger. A manual Pause/Resume in that
+        # second cancels the pending auto-resume via the token.
+        if Status.is_paused():
+            return
+        self.pause(focus=False)
+        token = getattr(self, "_auto_resume_token", 0) + 1
+        self._auto_resume_token = token
+        Console.log("Resources: auto-resuming in 1s")
+        self.rootWindow.after(1000, self._auto_resume, token)
+
+    def _auto_resume(self, token):
+        if token != getattr(self, "_auto_resume_token", None):
+            return
+        if Status.is_paused():
+            Console.log("Resources: auto-resumed after spike")
+            self.resume(focus=False)
+
+    def _resources_tick(self):
+        # GUI timer, independent of RUNNING/PAUSED: the monitor
+        # used to be called only from the main-loop tick, so a
+        # paused/short run (or a silent counter failure) produced
+        # zero lines. First line ~2s after startup, then 30s.
+        try:
+            resources.maybe_log()
+        except Exception:  # noqa: BLE001 - monitor never breaks GUI
+            pass
+        self.rootWindow.after(5000, self._resources_tick)
+
     def start(self):
+        crash_path = crash.install()
         self.configure_widgets()
+        self._layout_ready = True
+        self.rootWindow.update_idletasks()
+        self.apply_window_layout()
+        if crash_path:
+            Console.log(f"Crash log: {crash_path}")
+        self._pause_hotkey = PauseHotkey(self._toggle_pause_hotkey)
+        self._pause_hotkey.start()
+        self.rootWindow.after(50, self._pause_hotkey_poll)
+        resources.set_auto_pause_callback(self._auto_pause)
+        resources.set_is_paused_provider(Status.is_paused)
+        self.rootWindow.after(2000, self._resources_tick)
         self.rootWindow.mainloop()
 
 

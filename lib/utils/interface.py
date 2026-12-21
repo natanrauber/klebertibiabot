@@ -75,7 +75,30 @@ def _empty_ring_slot() -> str:
 ring_slot: Box = Box(0, 0, 0, 0)
 
 
+def _connection_lost_dialog() -> str:
+    return f"{Dir.INTERFACE}/connection_lost.png"
+
+
 class GameUI:
+    @staticmethod
+    def connection_lost_template() -> str:
+        """The modal 'Connection lost' dialog (331x152) shown
+        when the game server connection drops. Resolved per
+        server: Tibia.com's dialog is textured, Pagodera's is
+        flat dark, so each folder carries its exact image.
+        It overlays the frozen game screen, so the in-game anchors below can
+        still match behind it -- session.py checks this first.
+        Detection only: the bot never clicks its Ok button."""
+        return _connection_lost_dialog()
+
+    @staticmethod
+    def session_anchor_templates() -> list[str]:
+        """In-game interface anchors for logout detection
+        (lib/utils/session.py): any one visible means the
+        character is in game; all missing on a working capture
+        means logged out / character select / loading."""
+        return [_battle_window_header(), _map_controls(), _local_chat()]
+
     # battle
     @staticmethod
     def getBattleWindow() -> Box:
