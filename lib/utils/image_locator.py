@@ -1,3 +1,4 @@
+import threading
 import time
 from functools import partial
 from typing import List, Optional
@@ -29,6 +30,51 @@ except Exception:  # noqa: BLE001 - best effort only
 # (path, grayscale).
 _template_cache: dict = {}
 
+# Phase 4 (architecture plan): shared frame cache. The same region
+# was recaptured several times per tick / per support-thread pass
+# (heal matched 4 templates = 4 captures of the health bar).
+# Captures are reused for _FRAME_TTL_SECONDS, keyed by source +
+# region, so main loop and support threads see the same world
+# instead of each grabbing their own. 50ms is ~1 tick (30ms floor):
+# long enough to dedupe a tick's checks, short enough that no
+# decision reads a meaningfully old frame. Callers that must have
+# a frame from THIS tick (battle strip, walk map) pass fresh=True;
+# their capture still seeds the cache for everyone else. Cached
+# arrays are shared -- treat them as read-only. None (capture
+# failure / OBS outage) is never cached.
+_FRAME_TTL_SECONDS = 0.05
+_frame_cache: dict = {}
+_frame_cache_lock = threading.Lock()
+
+
+def _frame_key(region):
+    return (
+        Config.getCaptureSource(),
+        Config.getObsCameraIndex()
+        if Config.getCaptureSource() == "obs" else None,
+        int(region.left), int(region.top),
+        int(region.width), int(region.height),
+    )
+
+
+def _cached_frame(key, capture, fresh=False):
+    now = time.monotonic()
+    if not fresh:
+        with _frame_cache_lock:
+            hit = _frame_cache.get(key)
+        if hit is not None and now - hit[0] < _FRAME_TTL_SECONDS:
+            return hit[1]
+    frame = capture()
+    if frame is not None:
+        with _frame_cache_lock:
+            _frame_cache[key] = (now, frame)
+    return frame
+
+
+def _clear_frame_cache():
+    with _frame_cache_lock:
+        _frame_cache.clear()
+
 # OBS Virtual Camera capture (issue #27). One ObsCapture per camera
 # index, recreated when the index changes; None until first use. State
 # transitions are logged once each (active / fell back with reason /
@@ -54,6 +100,7 @@ _obs_healthy = False
 
 
 def _note_obs_failure(obs) -> None:
+    _clear_frame_cache()
     global _obs_outage_logged, _obs_active_logged
     global _obs_unavailable_until, _obs_healthy
     _obs_healthy = False
@@ -222,6 +269,7 @@ class ImageLocator:
         # GUI probe is an explicit user retry: bypass the outage
         # gate so fixing OBS/index takes effect immediately.
         _obs_unavailable_until = 0.0
+        _clear_frame_cache()
         obs = None
         try:
             obs = _obs_capture()
@@ -255,33 +303,55 @@ class ImageLocator:
         return ok
 
     @staticmethod
-    def screenshot_bgr():
-        """The selected monitor as a BGR numpy array (the format
-        get_pos/get_all_pos match against). One screenshot; callers that
-        match several templates share the result instead of screenshotting
-        once per template."""
-        screenshot = ImageLocator.screenshot()
-        if screenshot is None:
-            return None
-        try:
-            return cv2.cvtColor(np.array(screenshot), cv2.COLOR_RGB2BGR)
-        finally:
-            screenshot.close()
+    def _monitor_box() -> Box:
+        return Box(
+            Config.getMonitorX(), Config.getMonitorY(),
+            Config.getMonitorWidth(), Config.getMonitorHeight(),
+        )
 
     @staticmethod
     def screenshot_rgb():
         """The selected monitor as an RGB numpy array, for reading pixel
-        values in memory (see pixel_at). RGB matches pyautogui.pixel."""
-        screenshot = ImageLocator.screenshot()
-        if screenshot is None:
-            return None
-        try:
-            return np.array(screenshot)
-        finally:
-            screenshot.close()
+        values in memory (see pixel_at). RGB matches pyautogui.pixel.
+        Shared frame cache (see _FRAME_TTL_SECONDS): repeated calls
+        within a tick reuse one capture. Treat as read-only."""
+        def capture():
+            screenshot = ImageLocator.screenshot()
+            if screenshot is None:
+                return None
+            try:
+                return np.array(screenshot)
+            finally:
+                screenshot.close()
+        return _cached_frame(
+            _frame_key(ImageLocator._monitor_box()), capture)
 
     @staticmethod
-    def screenshot_region_rgb(region: Box) -> Optional[np.ndarray]:
+    def screenshot_bgr():
+        """The selected monitor as a BGR numpy array (the format
+        get_pos/get_all_pos match against). Converts the shared
+        cached RGB frame instead of screenshotting per call."""
+        rgb = ImageLocator.screenshot_rgb()
+        if rgb is None:
+            return None
+        return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+
+    @staticmethod
+    def screenshot_region_rgb(region: Box, fresh: bool = False) -> Optional[np.ndarray]:
+        """Cached region capture (shared frame cache, 50ms TTL).
+        fresh=True forces a new capture -- for per-tick state that
+        must not come from a previous tick (battle strip, walk
+        map); the fresh frame still seeds the cache."""
+        if region is None or int(region.width) <= 0 or int(region.height) <= 0:
+            return None
+        return _cached_frame(
+            _frame_key(region),
+            lambda: ImageLocator._capture_region_rgb(region),
+            fresh=fresh,
+        )
+
+    @staticmethod
+    def _capture_region_rgb(region: Box) -> Optional[np.ndarray]:
         """Capture a small region as an RGB NumPy array.
 
         region is a Box(left, top, width, height) in virtual-screen
@@ -335,21 +405,15 @@ class ImageLocator:
         composited frame, never the real (black) screen — so callers
         that read a single pixel never bypass the capture source."""
         if Config.getCaptureSource() == "obs":
-            try:
-                # 1x1 region grab instead of a full-monitor composite
-                # per pixel read.
-                image = ImageLocator.screenshot(
-                    region=Box(int(x), int(y), 1, 1)
-                )
-                if image is None:
-                    return None
-                try:
-                    px = image.getpixel((0, 0))
-                    return (int(px[0]), int(px[1]), int(px[2]))
-                finally:
-                    image.close()
-            except Exception:
+            # 1x1 region grab (shared frame cache dedupes repeats
+            # within a tick) instead of a full-monitor composite
+            # per pixel read.
+            arr = ImageLocator.screenshot_region_rgb(
+                Box(int(x), int(y), 1, 1))
+            if arr is None or arr.shape[0] < 1 or arr.shape[1] < 1:
                 return None
+            px = arr[0, 0]
+            return (int(px[0]), int(px[1]), int(px[2]))
         try:
             return pyautogui.pixel(x, y)
         except Exception:

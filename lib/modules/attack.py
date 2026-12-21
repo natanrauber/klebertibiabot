@@ -182,7 +182,7 @@ def capture_battle_frame():
         else _BATTLE_STRIP_WIDTH_TIBIA,
         int(battle.height),
     )
-    frame = ImageLocator.screenshot_region_rgb(region)
+    frame = ImageLocator.screenshot_region_rgb(region, fresh=True)
     if frame is None:
         return None, 0, 0
     return frame, int(battle.left), int(battle.top)

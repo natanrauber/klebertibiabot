@@ -47,9 +47,15 @@ class Healer(threading.Thread):
         Console.log("Healer stopped...")
 
     def isWounded(self):
+        # One capture of the health bar, shared by all four
+        # templates (was one capture per template).
+        _region = GameUI.getHealthBar()
+        _shot = ImageLocator.screenshot_region_rgb(_region)
+        if _shot is None:
+            return False
         for _image in _low_health_list():
             _box = ImageLocator.get_pos_on_region(
-                _image, GameUI.getHealthBar(), confidence=0.95
+                _image, _region, confidence=0.95, screenshot=_shot
             )
             if isinstance(_box, Box):
                 return True
