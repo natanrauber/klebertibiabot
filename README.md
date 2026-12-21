@@ -14,10 +14,6 @@ screenshots or the OBS Virtual Camera, finds interface elements and items with
 OpenCV template matching, and acts with normal keyboard and mouse input. It
 does not read game memory, inject code, or hook the client.
 
-> **Branch note:** this README documents `feature/obs-virtual-camera`, the
-> branch that adds OBS Virtual Camera capture for official Tibia.com (where
-> BattlEye blacks out normal screenshots). The run commands below fetch this
-> branch. On `master`, drop the `.Replace(...)` part.
 
 ## Features
 
@@ -61,12 +57,10 @@ templates are pixel-exact, so the client layout must match
 Open PowerShell or Terminal (not CMD), paste, and press Enter:
 
 ```powershell
-(irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/feature/obs-virtual-camera/run1.ps1).Replace('"master"','"feature/obs-virtual-camera"') | iex
+irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/master/run1.ps1 | iex
 ```
 
 - `irm` (Invoke-RestMethod) fetches the script; `iex` (Invoke-Expression) runs it.
-- `.Replace('"master"','"feature/obs-virtual-camera"')` swaps the branch the
-  script clones, so it runs this branch instead of `master`.
 - The script clones the repo to `$env:TEMP\kleber`, installs
   `requirements.txt`, runs the bot, and deletes the temp folder when it exits.
   Nothing stays cloned on your machine.
@@ -77,7 +71,7 @@ Same flow, but compiles the bot to a one-file `.exe` with PyInstaller first
 (`run2.ps1` + `compiler.py`):
 
 ```powershell
-(irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/feature/obs-virtual-camera/run2.ps1).Replace('"master"','"feature/obs-virtual-camera"') | iex
+irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/master/run2.ps1 | iex
 ```
 
 ### Method 3 — Traditional
