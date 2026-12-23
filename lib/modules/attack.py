@@ -117,14 +117,14 @@ def enable_attack():
     global _enabled
     if not _enabled:
         _enabled = True
-        Console.log("attack enabled")
+        Console.log("Attack: True", level="Config")
 
 
 def disable_attack():
     global _enabled
     if _enabled:
         _enabled = False
-        Console.log("attack disabled")
+        Console.log("Attack: False", level="Config")
 
 
 def setupAttack() -> bool:
@@ -331,7 +331,7 @@ def _clear_attack_timing(reason: str) -> None:
         or _last_attack_issued_at is not None
         or _last_outline_seen_at is not None
     ):
-        Console.log(f"Retarget: {reason}, attacking next creature")
+        Console.log(f"Retarget: {reason}, attacking next creature", level="Action")
     _attack_start_time = None
     _last_attack_issued_at = None
     _last_outline_seen_at = None
@@ -706,7 +706,7 @@ def attack():
     _last_attack_issued_at = _attack_start_time
     _last_outline_seen_at = None
     _outline_absent_since = None
-    Console.log("attacking...")
+    Console.log("Attacking", level="Action")
     Keyboard.press(ATTACK_KEY)
     setHasLoot(True)
     time.sleep(0.1)
