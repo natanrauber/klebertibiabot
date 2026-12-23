@@ -7,6 +7,7 @@ from ctypes import Structure, byref, c_int, c_long, sizeof, windll
 from tkinter import StringVar, ttk
 
 from lib.config import (
+    CAPTURE_SOURCE_LABELS,
     FOOD_KEY,
     HASTE_KEY,
     HEAL_KEY,
@@ -20,7 +21,7 @@ from lib.modules.attack import disable_attack, enable_attack, setupAttack
 from lib.modules.walk import getHuntList, setHunt
 from lib.setup import setup
 from lib.uid import uid
-from lib.utils import crash, resources
+from lib.utils import crash, resources, watchdog
 from lib.utils.pause_hotkey import PauseHotkey
 from lib.utils.console import Console
 from lib.utils.dir import Dir
@@ -376,6 +377,91 @@ class GUIManager:
         time_to_wait = (next_6am - now).total_seconds() * 1000
         self.rootWindow.after(int(time_to_wait), self.close)
 
+
+    # --- Watchdog state snapshot/restore -------------------------
+    # The watchdog parent restarts this process after a native
+    # crash; without a snapshot the new child would come back
+    # paused with default server/capture and no modules on.
+    _WATCHDOG_MODULES = (
+        # (state key, Config getter, option_vars index, toggle)
+        ("heal", "getHeal", 4, "toggleHeal"),
+        ("attack", "getAttack", 5, "toggleAttack"),
+        ("walk", "getWalk", 1, "toggleWalk"),
+        ("loot", "getLoot", 2, "toggleLoot"),
+        ("drop", "getDrop", 3, "toggleDrop"),
+        ("eat", "getEat", 7, "toggleEat"),
+        ("ring", "getRing", 8, "toggleRing"),
+        ("utura", "getUtura", 9, "toggleUtura"),
+        ("haste", "getHaste", 10, "toggleHaste"),
+        ("strike", "getStrike", 6, "toggleStrike"),
+    )
+
+    def _save_watchdog_state(self):
+        if not getattr(self, "_layout_ready", False):
+            return
+        watchdog.save_state({
+            "server": Config.getServer(),
+            "monitor": Config.getMonitor(),
+            "capture": Config.getCaptureSource(),
+            "camera": Config.getObsCameraIndex(),
+            "hunt": self.selected_hunt.get(),
+            "container": self.selected_container.get(),
+            "modules": {key: bool(getattr(Config, getter)())
+                        for key, getter, _, _ in self._WATCHDOG_MODULES},
+            "running": not Status.is_paused(),
+        })
+
+    def _watchdog_tick(self):
+        self._save_watchdog_state()
+        self.rootWindow.after(5000, self._watchdog_tick)
+
+    def _restore_watchdog_state(self):
+        restarts = int(os.environ.get(watchdog.RESTART_ENV, "0") or 0)
+        if restarts < 1:
+            return
+        state = watchdog.load_state()
+        if not state:
+            Console.log("Watchdog: restarted, no fresh state to restore")
+            return
+        Console.log(f"Watchdog: restarted after crash "
+                    f"(#{restarts}); restoring previous setup")
+        try:
+            if state.get("server") and state["server"] != Config.getServer():
+                self.selected_server.set(state["server"])
+                self.selectServer(state["server"])
+            if state.get("monitor") is not None \
+                    and int(state["monitor"]) != Config.getMonitor():
+                self.selected_monitor.set(str(state["monitor"]))
+                self.selectMonitor(str(state["monitor"]))
+            if state.get("camera") is not None:
+                Config.setObsCameraIndex(int(state["camera"]))
+                self.obs_camera_var.set(str(state["camera"]))
+            if state.get("capture") \
+                    and state["capture"] != Config.getCaptureSource():
+                label = CAPTURE_SOURCE_LABELS[state["capture"]]
+                self.selected_capture.set(label)
+                self.selectCapture(label)
+            elif state.get("capture") == "obs":
+                self._applyCaptureSelection()
+            if state.get("hunt"):
+                self.selected_hunt.set(state["hunt"])
+                self.selectHunt(state["hunt"])
+            if state.get("container"):
+                self.selected_container.set(state["container"])
+                self.selectContainer(state["container"])
+            modules = state.get("modules") or {}
+            for key, getter, index, toggle in self._WATCHDOG_MODULES:
+                if modules.get(key) and not getattr(Config, getter)():
+                    self.option_vars[index].set(True)
+                    getattr(self, toggle)()
+            if state.get("running"):
+                self.resume(focus=False)
+            else:
+                Console.log("Watchdog: setup restored, staying paused")
+        except Exception as e:  # noqa: BLE001 - restore never blocks GUI
+            Console.log(f"Watchdog: restore failed ({e!r}); "
+                        "check the setup before resuming")
+
     def copy_logs(self):
         text = self.console.get_text()
         self.rootWindow.clipboard_clear()
@@ -406,6 +492,7 @@ class GUIManager:
         self.button_resume.config(state=tk.DISABLED, text="Running")
         self.button_reload.config(state=tk.DISABLED)
         Status.resume()
+        self._save_watchdog_state()
         if focus:
             self.rootWindow.focus()
         # Quick pause/resume: the old loop may not have seen the
@@ -425,6 +512,7 @@ class GUIManager:
         self.button_pause.config(state=tk.DISABLED, text="Paused")
         self.button_reload.config(state=tk.NORMAL)
         Status.pause()  # stops the "main_loop" + stop-actions key
+        self._save_watchdog_state()
 
     def reload(self):
         self.rootWindow.focus()
@@ -1218,6 +1306,8 @@ class GUIManager:
         resources.set_auto_pause_callback(self._auto_pause)
         resources.set_is_paused_provider(Status.is_paused)
         self.rootWindow.after(2000, self._resources_tick)
+        self._restore_watchdog_state()
+        self.rootWindow.after(2000, self._watchdog_tick)
         self.rootWindow.mainloop()
 
 
