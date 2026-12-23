@@ -21,7 +21,7 @@ from lib.modules.attack import disable_attack, enable_attack, setupAttack
 from lib.modules.walk import getHuntList, setHunt
 from lib.setup import setup
 from lib.uid import uid
-from lib.utils import crash, resources, watchdog
+from lib.utils import crash, log, resources, watchdog
 from lib.utils.pause_hotkey import PauseHotkey
 from lib.utils.console import Console
 from lib.utils.dir import Dir
@@ -81,6 +81,9 @@ class GUIManager:
         except Exception:
             pass
         self.rootWindow = tk.Tk()
+        self.rootWindow.report_callback_exception = (
+            crash.report_callback_exception
+        )
         _base = getattr(sys, "_MEIPASS", os.path.join(os.path.dirname(__file__), "..", ".."))
         _icon_dir = os.path.join(_base, "avatar")
         try:
@@ -364,7 +367,7 @@ class GUIManager:
         )
         self.button_session_folder = ttk.Button(
             self.console_buttons_frame,
-            text="Session folder",
+            text="Logs folder",
             command=self.open_session_folder,
         )
         self.console = Console(self.frame)
@@ -376,7 +379,6 @@ class GUIManager:
             next_6am += dt.timedelta(days=1)
         time_to_wait = (next_6am - now).total_seconds() * 1000
         self.rootWindow.after(int(time_to_wait), self.close)
-
 
     # --- Watchdog state snapshot/restore -------------------------
     # The watchdog parent restarts this process after a native
@@ -470,10 +472,7 @@ class GUIManager:
         Console.log(f"Logs copied to clipboard ({len(text)} chars)")
 
     def open_session_folder(self):
-        import os
-
-        os.makedirs(Dir.SESSION, exist_ok=True)
-        FolderManager.open_folder(Dir.SESSION)
+        FolderManager.open_folder(log.log_dir())
 
     def close(self):
         if getattr(self, "_pause_hotkey", None) is not None:
@@ -1298,8 +1297,9 @@ class GUIManager:
         self._layout_ready = True
         self.rootWindow.update_idletasks()
         self.apply_window_layout()
+        Console.log(f"Session log: {log.session_path()}", level="Config")
         if crash_path:
-            Console.log(f"Crash log: {crash_path}")
+            Console.log(f"Crash log: {crash_path}", level="Config")
         self._pause_hotkey = PauseHotkey(self._toggle_pause_hotkey)
         self._pause_hotkey.start()
         self.rootWindow.after(50, self._pause_hotkey_poll)
