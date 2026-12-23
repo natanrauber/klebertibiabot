@@ -33,10 +33,10 @@ def locateAndDestroy():
         if isinstance(_box, Box):
             Status.sleep(3)
             if "move" in _image:
-                Console.log(f"moving {_getImageName(_image)}")
+                Console.log(f"Moving {_getImageName(_image)}", level="Action")
                 _move(_box)
             else:
-                Console.log(f"destroying {_getImageName(_image)}")
+                Console.log(f"Destroying {_getImageName(_image)}", level="Action")
                 _doDestroy(_box)
 
 

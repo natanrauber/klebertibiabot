@@ -202,8 +202,8 @@ container is rescanned within ~250 ms, with a 1s settle after each drop.
 - `images/<server>/destroy/` — furniture templates for the (currently
   disabled) unstuck/destroy behavior.
 - `images/session/` and `images/temp/` — runtime crops the bot saves while
-  locating elements. The **Session folder** button opens the former;
-  **Copy logs** copies the console log to the clipboard.
+  locating elements. **Copy logs** copies the visible console log to the
+  clipboard; the **Logs folder** button opens the persistent log folder.
 
 If your client layout differs, re-screenshot the templates at native
 resolution — matching is pixel-exact.
@@ -226,8 +226,11 @@ resolution — matching is pixel-exact.
   Pause/Resume cancels the pending auto-resume. Thresholds live at the top
   of `lib/utils/resources.py`.
 - **Daily close:** the bot closes itself at the next 06:00.
-- **Crash log:** unhandled exceptions are written to a crash log; its path
-  is printed in the console at startup.
+- **Logs:** every line is `[time] [Level] [module.py] message` (Action,
+  Config, Info, Warning, Error, Debug), colored by level in the console;
+  errors add the origin line (`module.py:line`). The full session and the
+  crash log (`kleber_crash.log`) persist in `%LOCALAPPDATA%\Kleber\logs`,
+  outside the temp clone, so they survive crashes and launcher cleanup.
 
 ## Troubleshooting
 

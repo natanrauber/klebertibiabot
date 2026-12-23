@@ -200,7 +200,7 @@ def _scan_once(
             if isinstance(_box, Box) and _drop_lock.acquire(blocking=False):
                 try:
                     if Config.getDrop():
-                        Console.log(f"Dropping {_getItemName(_image)}")
+                        Console.log(f"Dropping {_getItemName(_image)}", level="Action")
                         _drop(_box)
                         if _image in recent:
                             recent.remove(_image)
@@ -253,7 +253,7 @@ def dropBlackList(_id: Optional[int] = None):
                 dropped = _scan_once(_list, _signatures, _recent, force=_force)
             except Exception as e:  # noqa: BLE001 - cleaner must never die silently
                 if not _error_logged:
-                    Console.log(f"Cleaner {_id} scan error (continuing): {e!r}")
+                    Console.log(f"Cleaner {_id} scan error (continuing): {e!r}", level="Error")
                     _error_logged = True
                 dropped = False
             if _force:

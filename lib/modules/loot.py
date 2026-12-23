@@ -82,7 +82,7 @@ def note_kill(
         return _kill_loot_pending
     if not _kill_loot_pending:
         _kill_pending_since = time.monotonic() if now is None else now
-        Console.log(f"Kill detected ({reason}), loot pending")
+        Console.log(f"Kill detected ({reason}), loot pending", level="Action")
     _kill_loot_pending = True
     setHasLoot(True)
     return _kill_loot_pending
@@ -195,7 +195,7 @@ def loot(reason: str = "kill") -> None:
     if not Config.getOTServer():
         # Tibia.com: Alt+Q quick-loots every corpse around the character;
         # no need to Alt+click each of the 9 SQMs.
-        Console.log(f"Loot: Alt+Q x2 ({reason})")
+        Console.log(f"Loot: Alt+Q x2 ({reason})", level="Action")
         Mouse.lock(True)
         time.sleep(0.1)
         Keyboard.hold(Key.alt)
@@ -208,7 +208,7 @@ def loot(reason: str = "kill") -> None:
         Mouse.lock(False)
         setHasLoot(False)
         return
-    Console.log(f"looting... ({reason})")
+    Console.log(f"Looting ({reason})", level="Action")
     Mouse.lock(True)
     _initPos = Mouse.get_pos()
     time.sleep(0.3)
