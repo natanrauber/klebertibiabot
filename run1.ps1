@@ -6,8 +6,26 @@ $GitHubRepoURL = "https://github.com/natanrauber/klebertibiabot"
 $BranchOrTag = "master" # or whatever branch or tag you want to download
 
 # Define the temporary folder path
-$TempFolder = "$env:TEMP\kleber"
+if ([string]::IsNullOrWhiteSpace($env:TEMP)) {
+    throw "TEMP environment variable is not set; cannot choose a safe temporary folder."
+}
+$TempRoot = $env:TEMP.TrimEnd('\')
+$TempFolder = Join-Path $TempRoot "kleber"
 $OriginalFolder = Get-Location
+
+# Safety check before any recursive delete below: only ever remove the
+# exact "$env:TEMP\kleber" folder, never anything else.
+if ((Split-Path $TempFolder -Leaf) -ne "kleber" -or (Split-Path $TempFolder -Parent) -ne $TempRoot) {
+    throw "Refusing to remove unexpected temporary folder path: $TempFolder"
+}
+
+# If the current directory is inside a leftover folder, step out of it
+# first so the folder can actually be removed.
+$CurrentPath = (Get-Location).Path
+if ($CurrentPath -eq $TempFolder -or $CurrentPath.StartsWith($TempFolder + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+    $OriginalFolder = $TempRoot
+    Set-Location $TempRoot
+}
 
 # Remove leftover clone from a previous crashed/interrupted run,
 # otherwise git clone fails: destination already exists and is not empty
