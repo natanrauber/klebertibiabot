@@ -17,6 +17,19 @@ class Status:
         return "PAUSED" if Status._is_paused else "RUNNING"
 
     @staticmethod
+    def state() -> str:
+        """PAUSED / DISCONNECTED / RUNNING, derived from the
+        existing flags (no state-machine rewrite). The input
+        gate reads this once per key/click."""
+        if Status._is_paused:
+            return "PAUSED"
+        # Late import: session pulls perception (image_locator),
+        # which must not load just to ask if we are paused.
+        from lib.utils.session import session_paused
+
+        return "DISCONNECTED" if session_paused() else "RUNNING"
+
+    @staticmethod
     def is_paused() -> bool:
         return Status._is_paused
 
@@ -33,9 +46,11 @@ class Status:
 
     @staticmethod
     def sleep(duration: int) -> None:
-        Status._sleep = True
-        time.sleep(duration)
-        Status._sleep = False
+        Status._sleeping = True
+        try:
+            time.sleep(duration)
+        finally:
+            Status._sleeping = False
 
     @staticmethod
     def is_sleeping() -> bool:

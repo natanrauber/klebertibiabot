@@ -1,4 +1,5 @@
 import random
+import threading
 import time
 from ctypes import windll
 from typing import Any, Optional
@@ -8,13 +9,15 @@ import win32con
 
 from lib.config import Config
 from lib.utils.console import Console
+from lib.utils.input_lock import activate_tibia, input_allowed, input_lock
 from lib.utils.math import Math
-from lib.utils.window_manager import WindowManager
 
 
 class Mouse:
 
     _lock: bool = False
+    _lock_owner: int | None = None
+    _lock_depth: int = 0
 
     # Operations that already logged a win32 failure, so a persistent
     # failure (e.g. GetCursorPos access denied, error 5, from UIPI /
@@ -39,11 +42,29 @@ class Mouse:
 
     @staticmethod
     def lock(value: bool) -> None:
-        Mouse._lock = value
+        """Sequence lock: lock(True) acquires the shared input
+        arbiter, so walk/loot/clean sequences cannot interleave
+        with heal/stats input from other threads; the holding
+        thread re-enters freely (RLock). BlockInput behaviour
+        is unchanged. lock(False) from a non-owner is ignored
+        instead of raising into the caller."""
+        if value:
+            input_lock.acquire()
+            Mouse._lock_owner = threading.get_ident()
+            Mouse._lock_depth += 1
+        elif Mouse._lock_owner == threading.get_ident() and Mouse._lock_depth:
+            Mouse._lock_depth -= 1
+        else:
+            return
+        Mouse._lock = Mouse._lock_depth > 0
         try:
-            windll.user32.BlockInput(value)
+            windll.user32.BlockInput(Mouse._lock)
         except Exception as error:  # noqa: BLE001 - never kill the loop
             Mouse._log_error_once("BlockInput", error)
+        if not value:
+            if Mouse._lock_depth == 0:
+                Mouse._lock_owner = None
+            input_lock.release()
 
     @staticmethod
     def get_pos() -> Optional[tuple[Any, Any]]:
@@ -77,6 +98,11 @@ class Mouse:
         duration: float = 0.1,
         useOffSet: Optional[bool] = None,
     ) -> None:
+        with input_lock:
+            Mouse._set_pos(end_pos, duration, useOffSet)
+
+    @staticmethod
+    def _set_pos(end_pos, duration=0.1, useOffSet=None) -> None:
         if end_pos is None:
             # Caller is restoring a position get_pos() could not read;
             # there is nowhere to restore to.
@@ -127,25 +153,36 @@ class Mouse:
 
     @staticmethod
     def click_left(pos: tuple[Any, Any], duration: float = 0.1) -> None:
-        WindowManager.activate("Tibia -")
-        Mouse.set_pos(pos, duration=duration)
-        Mouse._mouse_event(win32con.MOUSEEVENTF_LEFTDOWN)
-        Mouse._mouse_event(win32con.MOUSEEVENTF_LEFTUP)
+        with input_lock:
+            if not input_allowed():
+                return
+            activate_tibia()
+            Mouse.set_pos(pos, duration=duration)
+            Mouse._mouse_event(win32con.MOUSEEVENTF_LEFTDOWN)
+            Mouse._mouse_event(win32con.MOUSEEVENTF_LEFTUP)
 
     @staticmethod
     def press_left(pos: tuple[Any, Any]) -> None:
-        WindowManager.activate("Tibia -")
-        Mouse.set_pos(pos)
-        Mouse._mouse_event(win32con.MOUSEEVENTF_LEFTDOWN)
+        with input_lock:
+            if not input_allowed():
+                return
+            activate_tibia()
+            Mouse.set_pos(pos)
+            Mouse._mouse_event(win32con.MOUSEEVENTF_LEFTDOWN)
 
     @staticmethod
     def release_left(pos: tuple[Any, Any]) -> None:
-        WindowManager.activate("Tibia -")
-        Mouse.set_pos(pos)
-        Mouse._mouse_event(win32con.MOUSEEVENTF_LEFTUP)
+        # Always allowed: a held button must never stay stuck
+        # because pause/disconnect hit mid-drag.
+        with input_lock:
+            activate_tibia()
+            Mouse.set_pos(pos)
+            Mouse._mouse_event(win32con.MOUSEEVENTF_LEFTUP)
 
     @staticmethod
     def drag_left(start: tuple[Any, Any], end: tuple[Any, Any]) -> None:
-        WindowManager.activate("Tibia -")
-        Mouse.press_left(start)
-        Mouse.release_left(end)
+        with input_lock:
+            if not input_allowed():
+                return
+            Mouse.press_left(start)
+            Mouse.release_left(end)

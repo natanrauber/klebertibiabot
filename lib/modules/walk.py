@@ -48,7 +48,7 @@ def _map_screenshot():
         and now - _map_shot_at < _WALK_SCAN_INTERVAL
     ):
         return _map_shot
-    _map_shot = ImageLocator.screenshot_region_rgb(box)
+    _map_shot = ImageLocator.screenshot_region_rgb(box, fresh=True)
     _map_shot_at = now
     _map_shot_box = box
     return _map_shot

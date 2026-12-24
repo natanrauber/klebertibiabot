@@ -105,7 +105,7 @@ class _FakeLocator:
         return _walk_calls["ready"]
 
     @staticmethod
-    def screenshot_region_rgb(_box):
+    def screenshot_region_rgb(_box, fresh=False):
         return _walk_calls["shot"]
 
     @staticmethod
@@ -196,6 +196,7 @@ def setup_function():
     il._obs_active_logged = False
     il._obs_unavailable_until = 0.0
     il._obs_healthy = False
+    il._clear_frame_cache()
     walk_mod._waypoints = ["wp1.png", "wp2.png"]
     walk_mod._lastWalkTime = None
     walk_mod._last_walk_scan_at = 0.0
@@ -258,3 +259,36 @@ def test_walk_scan_is_throttled():
     walk_mod._lastWalkTime = None
     walk_mod.walk()
     assert _walk_calls["locate"] == first
+
+
+def test_region_capture_is_shared_within_ttl():
+    # Phase 4: same region recaptured per template/check within a
+    # tick now shares one frame; fresh=True forces a new capture
+    # (battle strip / walk map must not read a previous tick).
+    il._obs.available = True
+    calls = []
+    il._obs.region_rgb = lambda _r: calls.append(_r) or object()
+    box = Box(10, 10, 40, 100)
+    first = il.ImageLocator.screenshot_region_rgb(box)
+    assert il.ImageLocator.screenshot_region_rgb(box) is first
+    assert len(calls) == 1
+    fresh = il.ImageLocator.screenshot_region_rgb(box, fresh=True)
+    assert fresh is not first and len(calls) == 2
+    # The fresh frame seeds the cache for the next reader.
+    assert il.ImageLocator.screenshot_region_rgb(box) is fresh
+    # A different region is a different frame.
+    il.ImageLocator.screenshot_region_rgb(Box(0, 0, 40, 100))
+    assert len(calls) == 3
+
+
+def test_region_capture_expires_after_ttl():
+    il._obs.available = True
+    calls = []
+    il._obs.region_rgb = lambda _r: calls.append(_r) or object()
+    box = Box(10, 10, 40, 100)
+    il.ImageLocator.screenshot_region_rgb(box)
+    key = il._frame_key(box)
+    _at, frame = il._frame_cache[key]
+    il._frame_cache[key] = (_at - il._FRAME_TTL_SECONDS - 1, frame)
+    il.ImageLocator.screenshot_region_rgb(box)
+    assert len(calls) == 2
