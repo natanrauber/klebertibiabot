@@ -30,19 +30,19 @@ class StatsWorker(threading.Thread):
             if not Status.is_paused() and Config.getEat() \
                     and Food.status() is False:
                 Food.use()
-                Console.log("Eating food...")
+                Console.log("Eating food", level="Action", source="food.py")
             if not Status.is_paused() and Config.getRing() \
                     and Ring.status() is False:
                 Ring.use()
-                Console.log("Equipping ring...")
+                Console.log("Equipping ring", level="Action", source="ring.py")
             if not Status.is_paused() and Config.getUtura() \
                     and Utura.status() is False:
                 Utura.use()
-                Console.log("Casting utura...")
+                Console.log("Casting utura", level="Action", source="utura.py")
             if not Status.is_paused() and Config.getHaste() \
                     and Haste.status() is False:
                 Haste.use()
-                Console.log("Casting haste...")
+                Console.log("Casting haste", level="Action", source="haste.py")
             time.sleep(0.1)
         _active = False
         Console.log("Stats worker stopped...")

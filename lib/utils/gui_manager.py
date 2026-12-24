@@ -18,6 +18,7 @@ from lib.modules.attack import disable_attack, enable_attack, setupAttack
 from lib.modules.walk import getHuntList, setHunt
 from lib.setup import setup
 from lib.uid import uid
+from lib.utils import crash
 from lib.utils.console import Console
 from lib.utils.dir import Dir
 from lib.utils.folder_manager import FolderManager
@@ -76,6 +77,9 @@ class GUIManager(GuiRuntime):
         except Exception:
             pass
         self.rootWindow = tk.Tk()
+        self.rootWindow.report_callback_exception = (
+            crash.report_callback_exception
+        )
         _base = getattr(sys, "_MEIPASS", os.path.join(os.path.dirname(__file__), "..", ".."))
         _icon_dir = os.path.join(_base, "avatar")
         try:
@@ -359,7 +363,7 @@ class GUIManager(GuiRuntime):
         )
         self.button_session_folder = ttk.Button(
             self.console_buttons_frame,
-            text="Session folder",
+            text="Logs folder",
             command=self.open_session_folder,
         )
         self.console = Console(self.frame)

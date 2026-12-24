@@ -2,7 +2,7 @@ import time
 from datetime import datetime
 
 from lib.action import executeAction
-from lib.utils import resources
+from lib.utils import crash, resources
 from lib.utils.status import Status
 
 
@@ -15,7 +15,12 @@ def main_loop() -> None:
         if Status.is_paused():
             break
         tick_start = time.monotonic()
-        executeAction()
+        try:
+            executeAction()
+        except Exception as e:  # noqa: BLE001 - log origin, pause, keep GUI
+            crash.report("Main loop error", type(e), e, e.__traceback__)
+            Status.pause()
+            break
         # Throttle: with nothing to do a tick is just a few capture
         # reads, and an unthrottled loop spins those (full-frame
         # OBS reads + conversions) as fast as the CPU allows,

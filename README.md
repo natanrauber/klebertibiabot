@@ -14,10 +14,6 @@ screenshots or the OBS Virtual Camera, finds interface elements and items with
 OpenCV template matching, and acts with normal keyboard and mouse input. It
 does not read game memory, inject code, or hook the client.
 
-> **Branch note:** this README documents `feature/obs-virtual-camera`, the
-> branch that adds OBS Virtual Camera capture for official Tibia.com (where
-> BattlEye blacks out normal screenshots). The run commands below fetch this
-> branch. On `master`, drop the `.Replace(...)` part.
 
 ## Features
 
@@ -61,12 +57,10 @@ templates are pixel-exact, so the client layout must match
 Open PowerShell or Terminal (not CMD), paste, and press Enter:
 
 ```powershell
-(irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/feature/obs-virtual-camera/run1.ps1).Replace('"master"','"feature/obs-virtual-camera"') | iex
+irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/master/run1.ps1 | iex
 ```
 
 - `irm` (Invoke-RestMethod) fetches the script; `iex` (Invoke-Expression) runs it.
-- `.Replace('"master"','"feature/obs-virtual-camera"')` swaps the branch the
-  script clones, so it runs this branch instead of `master`.
 - The script clones the repo to `$env:TEMP\kleber`, installs
   `requirements.txt`, runs the bot, and deletes the temp folder when it exits.
   Nothing stays cloned on your machine.
@@ -77,7 +71,7 @@ Same flow, but compiles the bot to a one-file `.exe` with PyInstaller first
 (`run2.ps1` + `compiler.py`):
 
 ```powershell
-(irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/feature/obs-virtual-camera/run2.ps1).Replace('"master"','"feature/obs-virtual-camera"') | iex
+irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/master/run2.ps1 | iex
 ```
 
 ### Method 3 — Traditional
@@ -208,8 +202,8 @@ container is rescanned within ~250 ms, with a 1s settle after each drop.
 - `images/<server>/destroy/` — furniture templates for the (currently
   disabled) unstuck/destroy behavior.
 - `images/session/` and `images/temp/` — runtime crops the bot saves while
-  locating elements. The **Session folder** button opens the former;
-  **Copy logs** copies the console log to the clipboard.
+  locating elements. **Copy logs** copies the visible console log to the
+  clipboard; the **Logs folder** button opens the persistent log folder.
 
 If your client layout differs, re-screenshot the templates at native
 resolution — matching is pixel-exact.
@@ -232,8 +226,11 @@ resolution — matching is pixel-exact.
   Pause/Resume cancels the pending auto-resume. Thresholds live at the top
   of `lib/utils/resources.py`.
 - **Daily close:** the bot closes itself at the next 06:00.
-- **Crash log:** unhandled exceptions are written to a crash log; its path
-  is printed in the console at startup.
+- **Logs:** every line is `[time] [Level] [module.py] message` (Action,
+  Config, Info, Warning, Error, Debug), colored by level in the console;
+  errors add the origin line (`module.py:line`). The full session and the
+  crash log (`kleber_crash.log`) persist in `%LOCALAPPDATA%\Kleber\logs`,
+  outside the temp clone, so they survive crashes and launcher cleanup.
 
 ## Troubleshooting
 

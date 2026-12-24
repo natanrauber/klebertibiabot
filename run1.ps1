@@ -41,10 +41,21 @@ try {
         Start-Sleep -Seconds 1
     }
     if (Test-Path ".\uid.txt") {
-        $uid = Get-Content -Path ".\uid.txt"
+        # The watchdog parent (watchdog.alive holds its pid) relaunches
+        # the bot after a crash, with a NEW uid/window title: keep
+        # waiting while it lives, or cleanup would delete the clone
+        # from under it during the restart gap
         do {
             Start-Sleep -Seconds 1
-        } until (-not (Get-Process | Where-Object { $_.MainWindowTitle -eq $uid }))
+            $uid = Get-Content -Path ".\uid.txt" -ErrorAction SilentlyContinue
+            $watchdogAlive = $false
+            if (Test-Path ".\watchdog.alive") {
+                $watchdogPid = Get-Content -Path ".\watchdog.alive" -ErrorAction SilentlyContinue
+                if ($watchdogPid -and (Get-Process -Id $watchdogPid -ErrorAction SilentlyContinue)) {
+                    $watchdogAlive = $true
+                }
+            }
+        } until (-not $watchdogAlive -and -not (Get-Process | Where-Object { $_.MainWindowTitle -eq $uid }))
         Remove-Item -Path ".\uid.txt" -ErrorAction SilentlyContinue
     }
 }

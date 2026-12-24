@@ -1,50 +1,71 @@
+"""GUI console: standardized, colored, persistent log lines.
+
+``Console.log(msg)`` formats ``[time] [Level] [module.py] msg``
+(see lib.utils.log), appends it to the session file in
+%LOCALAPPDATA%\\Kleber\\logs, and shows it in the Tk text widget
+colored by level. Worker threads never touch Tk: lines queue and
+drain on the main thread. The widget keeps only recent lines; the
+full session is in the file.
+"""
+
 import queue
 import sys
 import tkinter as tk
 from tkinter import ttk
 
-from lib.utils.datetime import dateTime
+from lib.utils import log as _log
 
-# The log widget used to grow without bound for the whole session
-# (every line ever printed stayed in the Tk text widget), which
-# steadily eats memory and makes each insert/see slower -- a prime
-# suspect in the 2026-12-12 slowdown. Keep only the most recent
-# lines; older history is not needed to debug a live run.
 MAX_LOG_LINES = 500
 _TRIM_TO_LINES = 400
 
 
 class Console(ttk.Frame):
+    _active: "Console | None" = None
+    _last_key = ""
 
     def __init__(self, master: ttk.Frame):
         ttk.Frame.__init__(self, master=master)
         self.text = tk.Text(self, wrap="word", bg="#F9F9F9")
         self.text.pack(side="left", fill="both", expand=True)
-        # write() is called from worker threads (main loop, heal,
-        # cleaners) via sys.stdout/stderr. Tk widgets are not
-        # thread-safe: touching them off the main thread can corrupt
-        # state, hang, or crash after a while. Queue the text and
-        # drain it on the Tk main thread with after().
+        for level, (fg, bg) in _log.COLORS.items():
+            self.text.tag_configure(
+                level,
+                foreground=fg,
+                background=bg or "#F9F9F9",
+                font=(
+                    "TkDefaultFont",
+                    9,
+                    "bold" if level == "Error" else "normal",
+                ),
+            )
         self._queue: queue.Queue = queue.Queue()
+        Console._active = self
         sys.stdout = self
         sys.stderr = self
         self.after(100, self._drain)
 
+    # -- stdout/stderr compatibility ---------------------------------
     def write(self, message: str):
-        self._queue.put(message)
+        for chunk in message.splitlines():
+            if chunk.strip():
+                self._queue.put(
+                    _log.emit(chunk.strip(), source=_log.caller_source())
+                )
 
+    def flush(self):
+        pass
+
+    # -- display ------------------------------------------------------
     def _drain(self):
         try:
-            chunks = []
             while True:
                 try:
-                    chunks.append(self._queue.get_nowait())
+                    line, level = self._queue.get_nowait()
                 except queue.Empty:
                     break
-            if chunks:
-                self.text.insert("end", "".join(chunks))
-                self._trim()
-                self.text.see("end")
+                self.text.insert("end", line + "\n", level)
+            self._trim()
+            self.text.see("end")
         except Exception:  # noqa: BLE001 - logging must never crash
             pass
         finally:
@@ -59,34 +80,30 @@ class Console(ttk.Frame):
             pass
 
     def get_text(self) -> str:
-        """All log text currently shown, for the copy-logs button.
-        Drains the pending queue first so the copy is complete."""
+        """Visible log text for the copy button (full session: file)."""
         try:
-            chunks = []
             while True:
                 try:
-                    chunks.append(self._queue.get_nowait())
+                    line, level = self._queue.get_nowait()
                 except queue.Empty:
                     break
-            if chunks:
-                self.text.insert("end", "".join(chunks))
-                self._trim()
+                self.text.insert("end", line + "\n", level)
+            self._trim()
             return self.text.get("1.0", "end-1c")
         except Exception:  # noqa: BLE001 - never crash on copy
             return ""
 
-    def flush(self):
-        """
-        Does nothing.
-        Required for compatibility with sys.stdout and sys.stderr.
-        """
-        pass
-
-    _last_msg = ""
-
+    # -- the one entry point ------------------------------------------
     @staticmethod
-    def log(msg: str) -> None:
-        if msg == Console._last_msg:
+    def log(msg: str, level: str | None = None,
+            source: str | None = None) -> None:
+        key = f"{level}|{source}|{msg}"
+        if key == Console._last_key:
             return
-        Console._last_msg = msg
-        print(f"[{dateTime()}] {msg}")
+        Console._last_key = key
+        line, resolved = _log.emit(msg, level=level, source=source)
+        if Console._active is not None:
+            Console._active._queue.put((line, resolved))
+        else:
+            # Before the GUI exists (startup): real stdout, plain.
+            sys.__stdout__.write(line + "\n")
