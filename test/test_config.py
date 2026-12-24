@@ -225,3 +225,21 @@ def test_get_drop():
 def test_set_drop():
     Config.setDrop(True)
     assert Config.getDrop() is True
+
+
+# anyStat
+def test_any_stat_includes_ring():
+    os.makedirs(Dir.SESSION, exist_ok=True)
+    Config.setEat(False)
+    Config.setHaste(False)
+    Config.setUtura(False)
+    Config.setRing(False)
+    assert Config.anyStat() is False
+    # Ring-only: StatsWorker is gated on anyStat(), so this must be True
+    # or the ring is never equipped/removed.
+    Config.setRing(True)
+    try:
+        assert Config.anyStat() is True
+    finally:
+        Config.setRing(False)
+    assert Config.anyStat() is False
