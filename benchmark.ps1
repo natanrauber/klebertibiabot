@@ -1,5 +1,5 @@
 # Run the KleberTibiaBot benchmark (benchmark.py).
-# This script clones the benchmark branch to a temporary folder, installs
+# This script clones the master branch to a temporary folder, installs
 # dependencies, runs benchmark.py and deletes the temporary folder afterwards.
 # It mirrors run1.ps1, so it works the same way: no local clone needed.
 # The Tibia client must be open and logged in on the selected server,
@@ -7,15 +7,15 @@
 # screenshot-plus-match cost. See benchmark.md for details.
 #
 # Run it from anywhere (defaults: Tibia.com, 10 iterations, monitor 0):
-#   (irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/feature/benchmark-play-mode/benchmark.ps1) | iex
+#   (irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/master/benchmark.ps1) | iex
 #
 # Run it on Pagodera instead (replace the default server before running):
-#   (irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/feature/benchmark-play-mode/benchmark.ps1) -replace '"Tibia.com"','"Pagodera"' | iex
+#   (irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/master/benchmark.ps1) -replace '"Tibia.com"','"Pagodera"' | iex
 #
 # Run the playable decision-loop benchmark instead (bot plays for 60s).
 # Note: use .Replace() (literal text), not -replace, because -replace treats
 # $ as a regex anchor and would never match '$Play = $false':
-#   (irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/feature/benchmark-play-mode/benchmark.ps1).Replace('"Tibia.com"','"Pagodera"').Replace('$Play = $false','$Play = $true') | iex
+#   (irm https://raw.githubusercontent.com/natanrauber/klebertibiabot/master/benchmark.ps1).Replace('"Tibia.com"','"Pagodera"').Replace('$Play = $false','$Play = $true') | iex
 #
 # Or save it, edit the settings below, and run it as a file:
 #   .\benchmark.ps1
@@ -26,7 +26,7 @@ $ErrorActionPreference = "Stop"
 # --- Settings ---
 # Edit these values to change the run. When using iex, override the server
 # with -replace (see the Pagodera one-liner above).
-$BranchOrTag = "feature/benchmark-play-mode"
+$BranchOrTag = "master"
 $Server = "Tibia.com"
 $Iterations = 10
 $Monitor = 0
