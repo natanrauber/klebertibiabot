@@ -717,6 +717,11 @@ class GUIManager:
         new_monitor = int(label.removeprefix("Monitor: "))
         if new_monitor == Config.getMonitor():
             return
+        # reload() clears the session folder and re-locates every module;
+        # pause first (like selectServer) so the main loop / stats worker
+        # are not acting on half-reloaded state while it runs.
+        if not Status.is_paused():
+            self.pause()
         Config.setMonitor(new_monitor)
         self.reload()
         Console.log(f"Monitor: {Config.getMonitor()}")
