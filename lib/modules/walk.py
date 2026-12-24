@@ -143,9 +143,9 @@ def _getWaypointName(image: str) -> str:
 def _walk(box: Box) -> None:
     if Status.is_paused():
         return
-    if Mouse.is_locked():
-        time.sleep(0.1)
-        return _walk(box)
+    if not Mouse.wait_for_unlock():
+        Console.log("walk skipped: mouse lock not released in time")
+        return
     # Keyboard.press(STOP_ALL_ACTIONS_KEY)
     # time.sleep(0.5)
     Mouse.lock(True)
@@ -267,9 +267,9 @@ def _checkLastWaypointSpecial():
 
 
 def _useLadder() -> None:
-    if Mouse.is_locked():
-        time.sleep(0.1)
-        return _useLadder()
+    if not Mouse.wait_for_unlock():
+        Console.log("ladder use skipped: mouse lock not released in time")
+        return
     Keyboard.press(STOP_ALL_ACTIONS_KEY)
     time.sleep(0.5)
     Mouse.lock(True)
@@ -285,9 +285,9 @@ def _useLadder() -> None:
 
 
 def _useRope() -> None:
-    if Mouse.is_locked():
-        time.sleep(0.1)
-        return _useRope()
+    if not Mouse.wait_for_unlock():
+        Console.log("rope use skipped: mouse lock not released in time")
+        return
     if _try == 10 and UNSTUCK_ENABLED:
         return rope_all()
     if _try == 10:
